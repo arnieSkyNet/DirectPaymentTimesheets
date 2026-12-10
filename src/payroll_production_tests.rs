@@ -2488,6 +2488,106 @@ fn regional_holiday_configuration_from_another_instance_requires_fresh_review() 
 }
 
 #[test]
+fn boxing_day_saved_on_existing_preparation_is_independent_of_work_estimates_and_substitute_day() {
+    use crate::payroll_evidence::reconciliation::{self, TEST_TODAY};
+    use crate::payroll_timesheet_screen::tests::save_festive_holiday;
+    let (_dir, mut app, _) = fixture();
+    let conn = db(&app);
+    crate::public_holidays::tests::seed(&app.application.context.environment.cache_dir, 100);
+    TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+
+    let repo = &app.application.payroll_timesheet_repository;
+    for (cycle, dates) in [
+        (10, ["30/11/2026", "07/12/2026", "14/12/2026", "21/12/2026"]),
+        (11, ["28/12/2026", "04/01/2027", "11/01/2027", "18/01/2027"]),
+    ] {
+        conn.execute(
+            "INSERT INTO payroll_schedules (payroll_year,cycle_number,first_week_commencing,latest_posting_date,pay_date,created_at)
+             VALUES ('2026/27',?1,?2,?2,?3,'fixture')",
+            params![cycle, dates[0], dates[3]],
+        ).unwrap();
+        let id = repo.insert("2026/27", cycle, 1, None, "fixture").unwrap();
+        let hours = if cycle == 10 { [0.0, 0.0, 0.0, 8.0] } else { [0.0; 4] };
+        repo.create_missing_weeks(id, &dates.map(str::to_string), &hours).unwrap();
+    }
+    let schedule = app.application.payroll_schedule_repository
+        .get_for_year_and_cycle("2026/27", 10).unwrap().unwrap();
+    let next = app.application.payroll_schedule_repository
+        .get_for_year_and_cycle("2026/27", 11).unwrap().unwrap();
+    let december = repo.get_for_cycle_and_pa("2026/27", 10, 1).unwrap().unwrap();
+    let christmas = repo.insert_public_holiday(december.id, 4, "25/12/2026").unwrap();
+    conn.execute("UPDATE payroll_timesheet_public_holidays SET hours=4 WHERE id=?1", [christmas]).unwrap();
+    conn.execute("UPDATE payroll_timesheet_weeks SET public_holiday_hours=4 WHERE payroll_timesheet_id=?1 AND week_number=4", [december.id]).unwrap();
+    conn.execute(
+        "INSERT INTO payroll_timesheet_manual_adjustments VALUES (NULL,?1,4,480,'Manual current-period estimate | approved current minutes: 480','fixture')",
+        [december.id],
+    ).unwrap();
+    let adjustments = app.application.payroll_worked_item_repository
+        .get_manual_adjustments(december.id).unwrap();
+
+    save_festive_holiday(&app.application, &schedule, 1, "26/12/2026", 6.0);
+    let holidays = repo.get_public_holidays(december.id).unwrap();
+    assert_eq!(holidays.iter().map(|h| (h.week_number, h.holiday_date.as_str(), h.hours)).collect::<Vec<_>>(),
+        [(4, "25/12/2026", 4.0), (4, "26/12/2026", 6.0)]);
+    assert_eq!(repo.get_weeks(december.id).unwrap()[3].worked_hours, 8.0);
+    assert_eq!(repo.get_weeks(december.id).unwrap()[3].public_holiday_hours, 10.0);
+    assert_eq!(app.application.payroll_worked_item_repository
+        .get_manual_adjustments(december.id).unwrap(), adjustments);
+
+    app.operational_payroll_period.select(&schedule, None);
+    let result = generate(&mut app, &[1]);
+    assert_eq!(result.completed(), 1, "{:?}", result.entries);
+    let pdf = path(&app, &schedule, 1);
+    let text = pdf_extract::extract_text(&pdf).unwrap();
+    let table = text.split_once("DECLARATION").unwrap().0;
+    let compact = table.split_whitespace().collect::<String>();
+    assert!(compact.contains("4(25/12/2026)"), "{table}");
+    assert!(compact.contains("6(26/12/2026)"), "{table}");
+    assert!(!compact.contains("(28/12/2026)"));
+    assert!(table.split_whitespace().collect::<Vec<_>>().windows(2)
+        .any(|pair| pair == ["21/12/2026", "8"]), "{table}");
+
+    crate::payroll_snapshot_service::send_production_candidate(
+        &app.application.payroll_worked_item_repository, december.id, 1,
+        "2026/27", 10, &pdf, "fixture", || Ok(()),
+    ).unwrap();
+    let original = std::fs::read(&pdf).unwrap();
+    conn.execute(
+        "INSERT INTO timesheets (personal_assistant_id, pa_name, start_time, end_time,
+            break_minutes, worked_minutes, hourly_rate, amount)
+         VALUES (1,'PA1 Test','2026-12-24T08:00:00','2026-12-24T18:00:00',0,600,12,120)",
+        [],
+    ).unwrap();
+    TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 5)));
+    save_festive_holiday(&app.application, &next, 1, "28/12/2026", 2.0);
+    let repo = &app.application.payroll_timesheet_repository;
+    let next_record = repo.get_for_cycle_and_pa("2026/27", 11, 1).unwrap().unwrap();
+    let carry = reconciliation::outstanding(&app.application, &next_record).unwrap();
+    assert_eq!(carry.iter().map(|row| row.minutes).collect::<Vec<_>>(), [120]);
+    assert_eq!(repo.get_weeks(next_record.id).unwrap()[0].public_holiday_hours, 2.0);
+    assert_eq!(repo.get_weeks(next_record.id).unwrap()[0].worked_hours, 2.0);
+    assert_eq!(std::fs::read(&pdf).unwrap(), original);
+    assert_eq!(repo.get_public_holidays(december.id).unwrap().len(), 2);
+    let retained: Vec<(String, f64)> = conn.prepare(
+        "SELECT h.holiday_date, h.hours FROM payroll_submission_holidays h
+         JOIN payroll_submissions s ON s.id=h.submission_id
+         WHERE s.payroll_timesheet_id=?1 ORDER BY h.holiday_date",
+    ).unwrap().query_map([december.id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(retained, [("25/12/2026".into(), 4.0), ("26/12/2026".into(), 6.0)]);
+
+    app.operational_payroll_period.select(&next, None);
+    let result = generate(&mut app, &[1]);
+    assert_eq!(result.completed(), 1, "{:?}", result.entries);
+    let text = pdf_extract::extract_text(path(&app, &next, 1)).unwrap();
+    let compact = text.split_whitespace().collect::<String>();
+    assert!(compact.contains("2(28/12/2026)"));
+    assert!(!compact.contains("(25/12/2026)"));
+    assert!(!compact.contains("(26/12/2026)"));
+    TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
 fn regional_holiday_submitted_pdf_and_evidence_survive_region_change_and_resend() {
     let (_dir, mut app, schedule) = fixture();
     let smtp = Smtp::new(&mut app);

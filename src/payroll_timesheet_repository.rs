@@ -808,12 +808,44 @@ impl PayrollTimesheetRepository {
             }
         }
 
+        let mut stored_holidays = self.get_public_holidays(record.id)?;
         for holiday in holidays {
             if holiday.payroll_timesheet_id != record.id {
                 return Err(rusqlite::Error::InvalidParameterName(
                     "Public-holiday row does not belong to the selected payroll timesheet."
                         .to_string(),
                 ));
+            }
+            if holiday.id < 0 {
+                if stored_holidays.iter().any(|stored| {
+                    crate::date_utils::same(&stored.holiday_date, &holiday.holiday_date)
+                }) {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "Public-holiday entry already exists. Reload preparation.".into(),
+                    ));
+                }
+                if holiday.hours == 0.0 {
+                    continue;
+                }
+                let date = crate::date_utils::parse_input(&holiday.holiday_date).ok();
+                let week_start = weeks.iter().find(|week| week.week_number == holiday.week_number)
+                    .and_then(|week| crate::date_utils::parse_legacy(&week.week_commencing).ok());
+                if !holiday.hours.is_finite() || holiday.hours < 0.0
+                    || !date.zip(week_start).is_some_and(|(day, start)| {
+                        (start..=start + chrono::Duration::days(6)).contains(&day)
+                    })
+                {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "New public-holiday hours or date are invalid for this payroll week.".into(),
+                    ));
+                }
+                transaction.execute(
+                    "INSERT INTO payroll_timesheet_public_holidays
+                     (payroll_timesheet_id, week_number, holiday_date, hours) VALUES (?1, ?2, ?3, ?4)",
+                    params![record.id, holiday.week_number, holiday.holiday_date, holiday.hours],
+                )?;
+                stored_holidays.push(holiday.clone());
+                continue;
             }
             let changed = transaction.execute(
                 "UPDATE payroll_timesheet_public_holidays SET hours = ?1

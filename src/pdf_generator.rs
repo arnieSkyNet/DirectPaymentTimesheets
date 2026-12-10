@@ -1134,13 +1134,16 @@ fn draw_table(
         // --------------------------------------------------------
 
         let public_holiday_x = x + columns[0].1 + columns[1].1 + columns[2].1 + columns[3].1 + 1.5;
-        let line_spacing = (hours_font_size * 0.42).max(4.5);
-        for (line_index, entry) in public_holidays[index].iter().enumerate() {
-            let public_holiday = display_table_value(&entry.hours);
-            if public_holiday.is_empty() {
-                continue;
-            }
-            let line_y = row_top - 7.0 - line_index as f32 * line_spacing;
+        let holiday_lines = public_holidays[index].iter().filter_map(|entry| {
+            let hours = display_table_value(&entry.hours);
+            (!hours.is_empty()).then_some((entry, hours))
+        }).collect::<Vec<_>>();
+        let first_line_offset = if holiday_lines.len() > 3 { 5.0 } else { 7.0 };
+        let line_spacing = (hours_font_size * 0.42).max(4.5).min(
+            (week_row_height - first_line_offset - 2.0) / holiday_lines.len().saturating_sub(1).max(1) as f32,
+        );
+        for (line_index, (entry, public_holiday)) in holiday_lines.into_iter().enumerate() {
+            let line_y = row_top - first_line_offset - line_index as f32 * line_spacing;
             write_text(
                 ops,
                 public_holiday,
@@ -1753,7 +1756,7 @@ mod tests {
     fn public_holidays_render_as_separate_dated_lines_without_combined_total() {
         let output_dir = env::temp_dir().join("direct_payment_timesheets_holiday_test");
         let schedule = schedule("21/12/2026", "15/01/2027");
-        let data = TimesheetPdfData {
+        let mut data = TimesheetPdfData {
             schedule: &schedule,
             employer_name: "Test Employer",
             personal_assistant_name: "Holiday Test",
@@ -1811,6 +1814,26 @@ mod tests {
         assert!(!tokens.contains(&"10"));
         assert!(!tokens.contains(&"18"));
         assert!(!tokens.contains(&"(28/12/2026)"));
+
+        // A cycle starting on a different weekday can put all four festive
+        // dates in one weekly row. Each retains its own line in the PDF.
+        data.week_commencing_dates = ["23/12/2026", "30/12/2026", "06/01/2027", "13/01/2027"];
+        data.public_holidays[1].clear();
+        data.public_holidays[0].extend([27, 28].map(|day| PublicHolidayPdfEntry {
+            hours: "1".into(),
+            date: format!("{day}/12/2026"),
+        }));
+        let path = PdfGenerator::generate(
+            &output_dir,
+            &data,
+            &crate::config::PdfConfig::default(),
+            &crate::config::PayrollConfig::default(),
+        ).unwrap();
+        let extracted = pdf_extract::extract_text(&path).unwrap();
+        let compact = extracted.split_whitespace().collect::<String>();
+        for (day, hours) in [(25, 6), (26, 4), (27, 1), (28, 1)] {
+            assert!(compact.contains(&format!("{hours}({day}/12/2026)")), "{extracted}");
+        }
 
         let _ = fs::remove_file(path);
         let _ = fs::remove_dir_all(output_dir);

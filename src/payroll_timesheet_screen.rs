@@ -73,7 +73,7 @@ enum NumericEditorKey {
     Worked(i64),
     AnnualLeave(i64),
     SickLeave(i64),
-    PublicHoliday(i64),
+    PublicHoliday(i64, i64),
     TravelMiles(i64),
 }
 
@@ -452,7 +452,7 @@ impl PayrollTimesheetScreen {
                                                 edit_optional_number(
                                                     ui,
                                                     numeric_editor_texts,
-                                                    NumericEditorKey::PublicHoliday(holiday.id),
+                                                    NumericEditorKey::PublicHoliday(holiday.payroll_timesheet_id, holiday.id),
                                                     &mut holiday.hours,
                                                 );
                                             });
@@ -853,7 +853,7 @@ impl PayrollTimesheetScreen {
             .any(|(key, value)| pending(key, value))
         }) || holidays
             .iter()
-            .any(|holiday| pending(NumericEditorKey::PublicHoliday(holiday.id), holiday.hours));
+            .any(|holiday| pending(NumericEditorKey::PublicHoliday(holiday.payroll_timesheet_id, holiday.id), holiday.hours));
         pending_numeric
             || baseline.payroll_department_notes != record.payroll_department_notes
             || !weeks_equal(&baseline.weeks, weeks)
@@ -962,6 +962,17 @@ impl PayrollTimesheetScreen {
             self.preparation_baselines.get(&record.id),
             returned_hours,
         )?;
+        if edited_holidays.iter().any(|row| row.id < 0 && row.hours > 0.0) {
+            let saved = application.payroll_timesheet_repository.get_public_holidays(record.id)?;
+            for row in edited_holidays.iter_mut().filter(|row| row.id < 0 && row.hours > 0.0) {
+                let stored = saved.iter().find(|stored| {
+                    stored.week_number == row.week_number
+                        && crate::date_utils::same(&stored.holiday_date, &row.holiday_date)
+                }).ok_or("Saved public holiday could not be reloaded")?;
+                editor_texts.remove(&NumericEditorKey::PublicHoliday(record.id, row.id));
+                row.id = stored.id;
+            }
+        }
         self.numeric_editor_texts = editor_texts;
         *weeks = edited_weeks;
         *holidays = edited_holidays;
@@ -1244,9 +1255,12 @@ impl PayrollTimesheetScreen {
                         week.worked_hours = draft.week_totals()[(week.week_number - 1) as usize] as f64 / 60.0;
                     }
                 }
-                let holidays = application
+                let mut holidays = application
                     .payroll_timesheet_repository
                     .get_public_holidays(record.id)?;
+                if stage == crate::payroll_evidence::lifecycle::Stage::Editable && !duplicates {
+                    suggest_missing_festive_holidays(record.id, &holiday_definitions, &mut holidays);
+                }
                 self.preparation_baselines.insert(
                     record.id,
                     preparation_baseline(application, &record, &weeks, &holidays)?,
@@ -1430,17 +1444,18 @@ impl PayrollTimesheetScreen {
             // New records are created with zero hours.
             // --------------------------------------------------------
 
-            // Only new preparation receives suggestions. Existing drafts retain all
-            // rows, including zero-hour entries whose original provenance is unknown.
+            // New preparations receive the full calendar. Existing preparations
+            // retain their rows and offer missing festive dates as unsaved fields.
             if !existing_personal_assistant_ids.contains(&assistant.id) {
                 application
                     .payroll_timesheet_repository
                     .create_missing_public_holidays(record.id, &holiday_definitions)?;
             }
 
-            let holidays = application
+            let mut holidays = application
                 .payroll_timesheet_repository
                 .get_public_holidays(record.id)?;
+            suggest_missing_festive_holidays(record.id, &holiday_definitions, &mut holidays);
 
             self.preparation_baselines.insert(
                 record.id,
@@ -1878,6 +1893,32 @@ fn weeks_equal(left: &[PayrollTimesheetWeek], right: &[PayrollTimesheetWeek]) ->
         })
 }
 
+fn suggest_missing_festive_holidays(
+    record_id: i64,
+    definitions: &[(i64, String)],
+    holidays: &mut Vec<PayrollTimesheetPublicHoliday>,
+) {
+    use chrono::Datelike;
+
+    for (week_number, label) in definitions {
+        let Some(date) = parse_date(label) else { continue };
+        // The actual dates and their published substitutes fall on 25–28 December.
+        if date.month() != 12 || !(25..=28).contains(&date.day())
+            || holidays.iter().any(|row| crate::date_utils::same(&row.holiday_date, label))
+        {
+            continue;
+        }
+        holidays.push(PayrollTimesheetPublicHoliday {
+            id: -i64::from(date.num_days_from_ce()),
+            payroll_timesheet_id: record_id,
+            week_number: *week_number,
+            holiday_date: label.clone(),
+            hours: 0.0,
+        });
+    }
+    holidays.sort_by_key(|row| (row.week_number, parse_date(&row.holiday_date), row.id));
+}
+
 fn public_holidays_equal(
     left: &[PayrollTimesheetPublicHoliday],
     right: &[PayrollTimesheetPublicHoliday],
@@ -2108,7 +2149,7 @@ fn commit_record_numeric_editors(
     }
 
     for holiday in holidays {
-        if let Some(text) = editor_texts.get_mut(&NumericEditorKey::PublicHoliday(holiday.id)) {
+        if let Some(text) = editor_texts.get_mut(&NumericEditorKey::PublicHoliday(holiday.payroll_timesheet_id, holiday.id)) {
             commit_numeric_text(text, &mut holiday.hours);
         }
     }
@@ -2222,6 +2263,34 @@ pub(crate) mod tests {
 
     fn setup_connection(application: &Application) -> crate::database::DatabaseConnection {
         crate::database::open(&application.context.environment.database_path).unwrap()
+    }
+
+    pub(crate) fn save_festive_holiday(
+        app: &Application,
+        schedule: &PayrollSchedule,
+        pa: i64,
+        date: &str,
+        hours: f64,
+    ) {
+        let mut screen = PayrollTimesheetScreen::new();
+        let mut stale = PayrollTimesheetScreen::new();
+        for view in [&mut screen, &mut stale] {
+            view.load(app, schedule, "Synthetic payroll period").unwrap();
+            assert!(!view.has_unsaved_changes());
+            let index = view.weeks.iter()
+                .position(|(record, _, _)| record.personal_assistant_id == pa)
+                .unwrap();
+            view.activate_pa(Some(pa));
+            let holiday = view.public_holidays[index].iter_mut()
+                .find(|row| crate::date_utils::same(&row.holiday_date, date))
+                .unwrap();
+            assert_eq!(holiday.hours, 0.0);
+            assert!(holiday.id < 0, "legacy draft gets an unsaved holiday field");
+            holiday.hours = hours;
+        }
+        screen.save_current(app).unwrap();
+        assert!(!screen.has_unsaved_changes());
+        assert!(stale.save_current(app).unwrap_err().to_string().contains("already exists"));
     }
 
     fn insert_schedule(

@@ -294,9 +294,15 @@ pub fn period(
             sources.push((year, "Recurring England/Wales fallback".into()));
             warnings.push(format!("{year}: incomplete recurring fallback; exceptional and moved holidays require manual review."));
         } else {
-            sources.push((year, "Unavailable".into()));
-            warnings.push(format!("{year}: regional data unavailable; manual review required. No England/Wales dates substituted."));
+            dates.extend(observed_festive_dates(year));
+            sources.push((year, "Recurring Christmas and Boxing Day dates only".into()));
+            warnings.push(format!("{year}: regional feed unavailable; only recurring Christmas and Boxing Day dates are suggested. Review other dates manually."));
         }
+    }
+    // Payroll can record hours on the actual festive dates even when the
+    // published bank holiday is observed on a different date.
+    for year in start.year()..=end.year() {
+        dates.extend([25, 26].map(|day| NaiveDate::from_ymd_opt(year, 12, day).unwrap()));
     }
     let status = match cache {
         Ok((_, checked)) => format!("{} — GOV.UK cache checked {} ({}). Published years: {:?}; completeness is not guaranteed.", region.label(), chrono::DateTime::from_timestamp(checked, 0).map(|d|d.to_rfc3339()).unwrap_or_else(||"invalid timestamp".into()), if now < checked || now-checked >= REFRESH_SECONDS { "stale or clock changed" } else { "recent" }, coverage),
@@ -462,8 +468,6 @@ fn bank_holidays_for_period(
 }
 
 fn bank_holidays_for_year(year: i32) -> Vec<chrono::NaiveDate> {
-    use chrono::Weekday;
-
     let mut holidays = Vec::new();
 
     // New Year's Day.
@@ -486,49 +490,23 @@ fn bank_holidays_for_year(year: i32) -> Vec<chrono::NaiveDate> {
     // Summer bank holiday - last Monday in August.
     holidays.push(last_monday_of_month(year, 8));
 
-    // Christmas Day and Boxing Day.
-    //
-    // Where either falls on a weekend, use the published
-    // substitute-day arrangement.
-    let christmas = chrono::NaiveDate::from_ymd_opt(year, 12, 25).expect("Invalid Christmas Day");
-
-    let boxing_day = chrono::NaiveDate::from_ymd_opt(year, 12, 26).expect("Invalid Boxing Day");
-
-    match (christmas.weekday(), boxing_day.weekday()) {
-        (Weekday::Sat, Weekday::Sun) => {
-            holidays.push(
-                chrono::NaiveDate::from_ymd_opt(year, 12, 27)
-                    .expect("Invalid Christmas substitute day"),
-            );
-
-            holidays.push(
-                chrono::NaiveDate::from_ymd_opt(year, 12, 28)
-                    .expect("Invalid Boxing Day substitute day"),
-            );
-        }
-
-        (Weekday::Sun, Weekday::Mon) => {
-            holidays.push(boxing_day);
-
-            holidays.push(
-                chrono::NaiveDate::from_ymd_opt(year, 12, 27)
-                    .expect("Invalid Christmas substitute day"),
-            );
-        }
-
-        (_, Weekday::Sat) => {
-            holidays.push(christmas);
-
-            holidays.push(boxing_day + chrono::Duration::days(2));
-        }
-
-        _ => {
-            holidays.push(christmas);
-            holidays.push(boxing_day);
-        }
-    }
-
+    holidays.extend(observed_festive_dates(year));
     holidays
+}
+
+// These recurring substitute rules are shared by the three UK regions. A
+// published regional year takes precedence over the fallback.
+fn observed_festive_dates(year: i32) -> [NaiveDate; 2] {
+    use chrono::{Duration, Weekday};
+
+    let christmas = NaiveDate::from_ymd_opt(year, 12, 25).unwrap();
+    let boxing_day = christmas + Duration::days(1);
+    match christmas.weekday() {
+        Weekday::Fri => [christmas, boxing_day + Duration::days(2)],
+        Weekday::Sat => [christmas + Duration::days(2), boxing_day + Duration::days(2)],
+        Weekday::Sun => [boxing_day, christmas + Duration::days(2)],
+        _ => [christmas, boxing_day],
+    }
 }
 
 fn observed_monday_if_weekend(date: chrono::NaiveDate) -> chrono::NaiveDate {
@@ -690,6 +668,29 @@ pub(crate) mod tests {
         );
         assert_eq!(ni.binding.dates, vec![date("2026-07-13")]);
     }
+    #[test]
+    fn festive_work_dates_and_published_substitutes_respect_the_payroll_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        seed(root.path(), 100);
+        for region in PublicHolidayRegion::ALL {
+            let december = period(root.path(), region, date("2026-11-30"), date("2026-12-27"), 100);
+            let christmas_dates: Vec<_> = december.binding.dates.into_iter()
+                .filter(|d| d.month() == 12).collect();
+            assert_eq!(christmas_dates, [date("2026-12-25"), date("2026-12-26")]);
+            let next = period(root.path(), region, date("2026-12-28"), date("2027-01-24"), 100);
+            assert_eq!(next.binding.dates[0], date("2026-12-28"));
+            assert!(next.binding.dates.iter().all(|d| *d >= date("2026-12-28")));
+        }
+
+        let empty = tempfile::tempdir().unwrap();
+        for region in PublicHolidayRegion::ALL {
+            let fallback = period(empty.path(), region, date("2027-12-24"), date("2027-12-31"), 100);
+            assert_eq!(fallback.binding.dates, [
+                date("2027-12-25"), date("2027-12-26"), date("2027-12-27"), date("2027-12-28"),
+            ]);
+        }
+    }
+
     #[test]
     fn exceptional_and_moved_dates_are_never_merged_with_recurring_rules() {
         let root = tempfile::tempdir().unwrap();
