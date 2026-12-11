@@ -7,7 +7,9 @@ Direct Payment Timesheets is a local desktop application for managing UK Direct 
 - **Current source: v1.0.8, SQLite schema 42.** Automated acceptance on Debian amd64 included the complete synthetic four-PA January payroll workflow and mocked email acceptance. See the [changelog](CHANGELOG.md).
 - **Latest official downloadable release: v1.0.7.** The installation packages and download badges below are for this release.
 
-Official v1.0.8 installation packages are pending build and release verification.
+The v1.0.8 release candidates have been built and verified. Official publication is pending.
+
+> **Upgrading an older Linux or macOS installation to v1.0.8?** Older profiles can fail startup at Application folders, Database validation, or Configuration because their permissions allow group or other access. Before first launch, make a verified backup and follow the [v1.0.8 upgrade permissions guide](docs/V1.0.8-UPGRADE-PERMISSIONS.md). The guide covers Debian packages, AppImages and Mac apps.
 
 ## Downloads and installation instructions
 
