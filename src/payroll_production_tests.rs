@@ -3296,7 +3296,9 @@ fn feature2_seven_historical_reviews_refresh_only_after_accepted_amendment() {
         .set_manual_adjustment(
             old.id,
             &crate::payroll_worked_item_repository::ManualHoursAdjustment {
-                week_number: 2,
+                // This test exercises opaque paid hours. An accepted zero
+                // week now takes the independent weekly-baseline route.
+                week_number: 3,
                 adjustment_minutes: 30,
                 reason: Some("Fictional manual work".into()),
             },
@@ -3467,7 +3469,9 @@ fn feature2_seven_historical_reviews_refresh_only_after_accepted_amendment() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(credits, 330);
+    // The accepted opaque amendment covers the then-known evidence.
+    // Only the new two-hour shift is added against that accepted version.
+    assert_eq!(credits, 120);
     assert!(review_ui
         .preparation_plan(current.id)
         .unwrap()
@@ -4658,15 +4662,25 @@ fn historical_verification_period(
 }
 
 fn historical_verification_import(app: &mut DirectPaymentApp, name: &str, rows: &[(&str, u32)]) {
+    historical_verification_import_for(app, name, "PA1 Test", rows);
+}
+
+fn historical_verification_import_for(
+    app: &mut DirectPaymentApp,
+    name: &str,
+    fictional_pa: &str,
+    rows: &[(&str, u32)],
+) {
     let folder = &app.application.context.config.folders.csv_import;
     crate::private_storage::ensure_private_dir(folder).unwrap();
     let mut csv = String::from("Fictional export\nPA,Start,End,Break,Worked,Rate,Amount,Note\n");
     for (day, minutes) in rows {
         assert!(*minutes < 24 * 60);
+        let elapsed = (*minutes).max(1);
         csv.push_str(&format!(
-            "PA1 Test,{day} at 00:00:00,{day} at {:02}:{:02}:00,0h 00m,{}h {:02}m,12,0,fictional\n",
-            minutes / 60,
-            minutes % 60,
+            "{fictional_pa},{day} at 00:00:00,{day} at {:02}:{:02}:00,0h 00m,{}h {:02}m,12,0,fictional\n",
+            elapsed / 60,
+            elapsed % 60,
             minutes / 60,
             minutes % 60,
         ));
@@ -4993,4 +5007,455 @@ fn stage2a_historical_new_csv_in_ordinary_week_uses_payable_minutes() {
     let hours = historical_verification_calculate(&app, &current, "19/08/2026");
     assert_eq!(hours.previous_cycle_minutes, 60);
     assert_eq!(hours.week_totals_minutes, [120, 0, 0, 0]);
+}
+
+#[test]
+fn stage2b1_original_mixed_week_posts_only_the_weekly_difference() {
+    use crate::payroll_evidence::reconciliation;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (dec, origin) = historical_verification_period(&app, 10, "30/11/2026");
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+    historical_verification_import(&mut app, "dated.csv", &[("07/12/2026", 390)]);
+    let sid = historical_verification_submit(&mut app, &dec, &origin, &[0, 600]);
+    let (_, jan) = historical_verification_period(&app, 11, "28/12/2026");
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 5)));
+    historical_verification_import(&mut app, "additional.csv", &[("11/12/2026", 420), ("12/12/2026", 360)]);
+    let hours = historical_verification_calculate(&app, &jan, "28/12/2026");
+    assert_eq!(hours.previous_cycle_minutes, 180);
+    assert_eq!(hours.week_totals_minutes, [180, 0, 0, 0]);
+    assert_eq!(crate::payroll_evidence::lifecycle::weeks(&db(&app), sid).unwrap()[1].worked_hours, 16.5);
+    assert!(reconciliation::plan(&app.application, &jan).unwrap().historical_reviews.is_empty());
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b1_accepted_zero_week_posts_later_actual_work() {
+    use crate::payroll_evidence::reconciliation;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (dec, origin) = historical_verification_period(&app, 10, "30/11/2026");
+    let (_, jan) = historical_verification_period(&app, 11, "28/12/2026");
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+    app.application.payroll_worked_item_repository.set_manual_adjustment(
+        origin.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 1, adjustment_minutes: 0,
+            reason: Some("Manual confirmed worked hours | approved current minutes: 0".into()),
+        },
+        "fictional explicit zero",
+    ).unwrap();
+    historical_verification_submit(&mut app, &dec, &origin, &[]);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 5)));
+    historical_verification_import(&mut app, "actuals.csv", &[("30/11/2026", 300)]);
+    assert_eq!(historical_verification_calculate(&app, &jan, "28/12/2026").previous_cycle_minutes, 300);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b1_confirmed_zero_reopens_after_acceptance_and_pas_are_independent() {
+    use crate::payroll_evidence::{lifecycle, reconciliation};
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let conn = db(&app);
+    conn.execute_batch("UPDATE personal_assistants SET first_name='Alice' WHERE id=1;
+        UPDATE personal_assistants SET first_name='Bob' WHERE id=2;
+        DELETE FROM timesheets WHERE personal_assistant_id=2;").unwrap();
+    let (dec, alice_dec) = historical_verification_period(&app, 10, "30/11/2026");
+    let (jan, alice_jan) = historical_verification_period(&app, 11, "28/12/2026");
+    let (_, alice_feb) = historical_verification_period(&app, 12, "25/01/2027");
+    let bob = |app: &DirectPaymentApp, schedule: &PayrollSchedule| {
+        let repo = &app.application.payroll_timesheet_repository;
+        let id = repo.insert("2026/27", schedule.cycle_number, 2, None, "fictional").unwrap();
+        let start = crate::date_utils::parse_legacy(&schedule.first_week_commencing).unwrap();
+        let weeks = std::array::from_fn(|i| (start + chrono::Duration::weeks(i as i64)).to_string());
+        repo.create_missing_weeks(id, &weeks, &[0.0; 4]).unwrap();
+        repo.get_for_cycle_and_pa("2026/27", schedule.cycle_number, 2).unwrap().unwrap()
+    };
+    let bob_dec = bob(&app, &dec);
+    let bob_jan = bob(&app, &jan);
+    let clock = |year, month, day| {
+        reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(year, month, day)));
+    };
+    let submit = |app: &mut DirectPaymentApp, schedule: &PayrollSchedule, record: &_| {
+        let record: &crate::payroll_timesheet_repository::PayrollTimesheet = record;
+        let pa = record.personal_assistant_id;
+        app.operational_payroll_period.select(schedule, None);
+        let result = generate(app, &[pa]);
+        assert_eq!(result.completed(), 1, "{:?}", result.entries);
+        let name = if pa == 1 { "Alice Test" } else { "Bob Test" };
+        let pdf = PdfGenerator::timesheet_output_path(
+            &app.application.context.config.folders.pdf_output, name, schedule,
+        ).unwrap();
+        crate::payroll_snapshot_service::send_production_candidate(
+            &app.application.payroll_worked_item_repository,
+            record.id, pa, "2026/27", schedule.cycle_number, &pdf, "fictional", || Ok(()),
+        ).unwrap();
+        lifecycle::latest(&db(app), record.id).unwrap().unwrap()
+    };
+
+    clock(2026, 12, 10);
+    app.application.payroll_worked_item_repository.set_manual_adjustment(
+        alice_dec.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 4, adjustment_minutes: 300, reason: Some("estimate".into()),
+        },
+        "fictional estimate",
+    ).unwrap();
+    let alice_submission = submit(&mut app, &dec, &alice_dec);
+    submit(&mut app, &dec, &bob_dec);
+    conn.execute("UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [alice_submission]).unwrap();
+    let accepted = lifecycle::weeks(&conn, alice_submission).unwrap();
+    let accepted_pdf: Vec<u8> = conn.query_row(
+        "SELECT pdf_bytes FROM payroll_submissions WHERE id=?1", [alice_submission], |row| row.get(0),
+    ).unwrap();
+
+    clock(2027, 1, 5);
+    historical_verification_import_for(&mut app, "bob.csv", "Bob Test", &[("22/12/2026", 300)]);
+    // A zero-duration row is evidence of that row, not completeness of the week.
+    historical_verification_import_for(&mut app, "alice-zero-row.csv", "Alice Test", &[("21/12/2026", 0)]);
+    assert_eq!(historical_verification_calculate(&app, &alice_jan, "28/12/2026").previous_cycle_minutes, 0);
+    assert_eq!(historical_verification_calculate(&app, &bob_jan, "28/12/2026").previous_cycle_minutes, 300);
+    let reviewed = reconciliation::changes(&app.application, &alice_dec).unwrap();
+    assert_eq!(reviewed.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [-300]);
+    assert!(reviewed.requires_complete);
+    assert!(reconciliation::carry(&app.application, &alice_dec, &reviewed.signature, false).is_err());
+    reconciliation::carry(&app.application, &alice_dec, &reviewed.signature, true).unwrap();
+    assert_eq!(historical_verification_calculate(&app, &alice_jan, "28/12/2026").previous_cycle_minutes, -300);
+    let january_submission = submit(&mut app, &jan, &alice_jan);
+    assert_eq!(lifecycle::weeks(&conn, january_submission).unwrap()[0].worked_hours, -5.0);
+    assert!(reconciliation::outstanding(&app.application, &alice_feb).unwrap().is_empty());
+
+    clock(2027, 1, 26);
+    for name in ["alice-late.csv", "alice-late-copy.csv"] {
+        historical_verification_import_for(&mut app, name, "Alice Test", &[("22/12/2026", 180)]);
+    }
+    assert!(reconciliation::carry(&app.application, &alice_dec, &reviewed.signature, true).is_err());
+    let february = historical_verification_calculate(&app, &alice_feb, "25/01/2027");
+    assert_eq!(february.previous_cycle_minutes, 180);
+    assert_eq!(historical_verification_calculate(&app, &alice_feb, "25/01/2027").previous_cycle_minutes, 180);
+    assert_eq!(reconciliation::outstanding(&app.application, &bob_jan).unwrap()[0].minutes, 300);
+    assert_eq!(lifecycle::weeks(&conn, alice_submission).unwrap()[3].worked_hours, accepted[3].worked_hours);
+    assert_eq!(conn.query_row("SELECT pdf_bytes FROM payroll_submissions WHERE id=?1", [alice_submission], |row| row.get::<_, Vec<u8>>(0)).unwrap(), accepted_pdf);
+    reconciliation::TEST_TODAY.with(|t| t.set(None));
+}
+
+#[test]
+fn stage2b1_weekly_evidence_covers_every_december_week_and_prior_week_one() {
+    use crate::payroll_evidence::reconciliation;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (oct, october) = historical_verification_period(&app, 8, "05/10/2026");
+    let (dec, december) = historical_verification_period(&app, 10, "30/11/2026");
+    let (_, january) = historical_verification_period(&app, 11, "28/12/2026");
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+    historical_verification_submit(&mut app, &oct, &october, &[60]);
+    historical_verification_submit(&mut app, &dec, &december, &[60, 60, 0, 60]);
+    historical_verification_import(&mut app, "all-weeks.csv", &[
+        ("05/10/2026", 91), ("30/11/2026", 61), ("07/12/2026", 91),
+        ("14/12/2026", 31), ("21/12/2026", 61),
+    ]);
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 27)));
+    let open_week = reconciliation::changes(&app.application, &december).unwrap();
+    assert_eq!(open_week.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [15, 45, 45]);
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 5)));
+    assert_eq!(historical_verification_calculate(&app, &january, "28/12/2026").previous_cycle_minutes, 165);
+    let parts = reconciliation::outstanding(&app.application, &january).unwrap();
+    assert_eq!(parts.iter().map(|c| c.minutes).collect::<Vec<_>>(), [45, 15, 45, 45, 15]);
+    reconciliation::TEST_TODAY.with(|t| t.set(None));
+}
+
+#[test]
+fn stage2b1_conflicting_dates_hold_and_non_estimate_cannot_carry_backward() {
+    use crate::payroll_evidence::reconciliation;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (_, earlier) = historical_verification_period(&app, 9, "02/11/2026");
+    let (dec, origin) = historical_verification_period(&app, 10, "30/11/2026");
+    let (_, jan) = historical_verification_period(&app, 11, "28/12/2026");
+    let sid = historical_verification_submit(&mut app, &dec, &origin, &[60]);
+    let conn = db(&app);
+    conn.execute("INSERT INTO payroll_corrections
+        (personal_assistant_id, origin_payroll_timesheet_id, submission_id, evidence_key, minutes, reason, created_at)
+        VALUES (1,?1,?2,'synthetic-legacy-component',30,'fictional','fictional')",
+        params![origin.id, sid]).unwrap();
+    assert!(reconciliation::outstanding(&app.application, &earlier).unwrap().is_empty());
+    assert_eq!(reconciliation::outstanding(&app.application, &jan).unwrap()[0].minutes, 30);
+    conn.execute("UPDATE payroll_schedules SET first_week_commencing='01/12/2026' WHERE id=?1", [dec.id]).unwrap();
+    assert!(reconciliation::changes(&app.application, &origin).unwrap().blocked);
+    assert!(reconciliation::outstanding(&app.application, &jan).unwrap().is_empty());
+    conn.execute("DELETE FROM payroll_schedules WHERE id=?1", [dec.id]).unwrap();
+    assert!(!reconciliation::changes(&app.application, &origin).unwrap().blocked);
+    assert_eq!(reconciliation::outstanding(&app.application, &jan).unwrap()[0].minutes, 30);
+}
+
+#[test]
+fn stage2b1_accepted_amended_mixed_week_preserves_prior_acceptance_and_rounds_once() {
+    use crate::payroll_evidence::{lifecycle, reconciliation};
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (dec, origin) = historical_verification_period(&app, 10, "30/11/2026");
+    let (_, jan) = historical_verification_period(&app, 11, "28/12/2026");
+    let clock = |year, month, day| {
+        reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(year, month, day)));
+    };
+    clock(2026, 12, 10);
+    // The accepted payable amount is 390 minutes, while the raw shift is 381.
+    historical_verification_import(&mut app, "initial.csv", &[("07/12/2026", 381)]);
+    let first = historical_verification_submit(&mut app, &dec, &origin, &[0, 480]);
+    let conn = db(&app);
+    assert_eq!(lifecycle::weeks(&conn, first).unwrap()[1].worked_hours, 14.5);
+    let repo = &app.application.payroll_timesheet_repository;
+    let mut weeks = repo.get_weeks(origin.id).unwrap();
+    weeks[1].worked_hours = 16.5;
+    let adjustments = (1..=4).map(|week| crate::payroll_worked_item_repository::ManualHoursAdjustment {
+        week_number: week,
+        adjustment_minutes: if week == 2 { 480 } else { 0 },
+        reason: (week == 2).then(|| "estimate".into()),
+    }).collect::<Vec<_>>();
+    repo.save_preparation_atomically(
+        &origin, &weeks, &repo.get_public_holidays(origin.id).unwrap(),
+        &repo.get_annual_leave(origin.id).unwrap(), &adjustments, "fictional",
+    ).unwrap();
+    app.operational_payroll_period.select(&dec, None);
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    assert_eq!(lifecycle::latest(&conn, origin.id).unwrap(), Some(first));
+    assert_eq!(lifecycle::weeks(&conn, first).unwrap()[1].worked_hours, 14.5);
+    crate::payroll_snapshot_service::send_production_candidate(
+        &app.application.payroll_worked_item_repository,
+        origin.id, 1, "2026/27", 10, &path(&app, &dec, 1), "fictional", || Ok(()),
+    ).unwrap();
+    let latest = lifecycle::latest(&conn, origin.id).unwrap().unwrap();
+    assert_ne!(latest, first);
+    assert_eq!(lifecycle::weeks(&conn, latest).unwrap()[1].worked_hours, 16.5);
+
+    clock(2027, 1, 5);
+    // 419 and 359 raw minutes each round up once, to 420 and 360.
+    historical_verification_import(&mut app, "later.csv", &[("11/12/2026", 419), ("12/12/2026", 359)]);
+    assert_eq!(historical_verification_calculate(&app, &jan, "28/12/2026").previous_cycle_minutes, 180);
+    assert_eq!(lifecycle::weeks(&conn, first).unwrap()[1].worked_hours, 14.5);
+    reconciliation::TEST_TODAY.with(|t| t.set(None));
+}
+
+#[test]
+fn stage2b1_mixed_week_with_unverifiable_retained_duration_is_held() {
+    use crate::payroll_evidence::reconciliation;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (dec, origin) = historical_verification_period(&app, 10, "30/11/2026");
+    let (_, jan) = historical_verification_period(&app, 11, "28/12/2026");
+    historical_verification_import(&mut app, "initial.csv", &[("07/12/2026", 381)]);
+    let sid = historical_verification_submit(&mut app, &dec, &origin, &[0, 600]);
+    db(&app).execute("UPDATE payroll_submission_items SET source_evidence=NULL
+         WHERE submission_id=?1 AND timesheet_id IS NOT NULL", [sid]).unwrap();
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 5)));
+    historical_verification_import(&mut app, "later.csv", &[("11/12/2026", 780)]);
+    assert_eq!(historical_verification_calculate(&app, &jan, "28/12/2026").previous_cycle_minutes, 0);
+    let plan = reconciliation::plan(&app.application, &jan).unwrap();
+    assert!(plan.notices.iter().any(|notice| notice.contains("retained raw work evidence")));
+    assert!(plan.historical_reviews.is_empty());
+    reconciliation::TEST_TODAY.with(|t| t.set(None));
+}
+
+#[test]
+fn january_preparation_import_review_pdf_and_mock_acceptance() {
+    use crate::gui_controls::acceptance::{click, frame};
+    use crate::payroll_evidence::{self, lifecycle, reconciliation};
+
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (december, old) = historical_verification_period(&app, 10, "30/11/2026");
+    let (january, receiving) = historical_verification_period(&app, 11, "28/12/2026");
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+    let original = historical_verification_submit(&mut app, &december, &old, &[0, 0, 600]);
+    db(&app).execute(
+        "UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [original],
+    ).unwrap();
+    app.operational_payroll_period.select(&january, None);
+    reconciliation::TEST_TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 24)));
+    let ctx = egui::Context::default();
+    crate::theme::apply_theme(&ctx, crate::config::ApplicationTheme::Light);
+    let draw = |ui: &mut egui::Ui, app: &mut DirectPaymentApp| {
+        app.payroll_timesheet_screen.show(ui, &app.application, &january, "January 2027");
+    };
+    frame(&ctx, vec![], |ui| draw(ui, &mut app), "Save PA1 Test");
+    let import = |app: &mut DirectPaymentApp, filename: &str, hours: i64| {
+        let folder = &app.application.context.config.folders.csv_import;
+        crate::private_storage::ensure_private_dir(folder).unwrap();
+        let csv = format!("Fictional export\nPA,Start,End,Break,Worked\nPA1 Test,15/12/2026 at 00:00:00,15/12/2026 at {hours}:00:00,0h 00m,{hours}h 00m\n");
+        crate::private_storage::write_new(&folder.join(filename), csv.as_bytes()).unwrap();
+        let summary = app.application.import_csv().unwrap();
+        assert!(!summary.has_failures());
+        let rows = summary.rows_imported;
+        app.record_hours_import(summary);
+        rows
+    };
+    assert_eq!(import(&mut app, "observed.csv", 13), 1);
+    frame(&ctx, vec![], |ui| draw(ui, &mut app), "Included in Week 1 Worked (Info only): +3.00h");
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    assert_eq!(import(&mut app, "corrected.csv", 12), 1);
+    let conn = db(&app);
+    let all = payroll_evidence::load_for_pa(&conn, 1).unwrap();
+    let group = crate::shift_changes::linked_groups(&conn, &all).unwrap().remove(0);
+    let corrected = group.candidates.iter().find(|e| e.minutes == 720).unwrap();
+    let signature = crate::shift_changes::group_review(&conn, &group).unwrap().signature;
+    let reviews = std::collections::BTreeMap::from([(group.fingerprint.clone(), signature)]);
+    payroll_evidence::resolve_reviewed(&conn, &all, &[(group.fingerprint, corrected.key())], &reviews).unwrap();
+    app.payroll_timesheet_screen.historical_csv_imported();
+    frame(&ctx, vec![], |ui| draw(ui, &mut app), "Outstanding adjustment held for reassessment.");
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    let pdf = path(&app, &january, 1);
+    assert!(!pdf_extract::extract_text(&pdf).unwrap().contains("Info only +3.00"));
+    let confirm = "I confirm actual evidence for this week is complete";
+    let (pos, _) = frame(&ctx, vec![], |ui| draw(ui, &mut app), confirm);
+    click(&ctx, pos, |ui| draw(ui, &mut app), confirm);
+    let approve = "Carry correction forward";
+    let (pos, _) = frame(&ctx, vec![], |ui| draw(ui, &mut app), approve);
+    for pressed in [true, false] {
+        frame(&ctx, vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed,
+                modifiers: egui::Modifiers::NONE },
+        ], |ui| draw(ui, &mut app), if pressed { approve } else { "Save PA1 Test" });
+    }
+    frame(&ctx, vec![], |ui| draw(ui, &mut app), "Included in Week 1 Worked (Info only): +2.00h");
+    assert_eq!(import(&mut app, "corrected-copy.csv", 12), 0);
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    let text = pdf_extract::extract_text(&pdf).unwrap();
+    assert!(text.contains("28/12/2026 2"), "{text}");
+    assert!(text.contains("(Info only +2.00 hours)"), "{text}");
+    crate::payroll_snapshot_service::send_production_candidate(
+        &app.application.payroll_worked_item_repository, receiving.id, 1, "2026/27", 11,
+        &pdf, "fictional transport", || Ok(()),
+    ).unwrap();
+    let accepted = lifecycle::latest(&conn, receiving.id).unwrap().unwrap();
+    assert_eq!(lifecycle::weeks(&conn, accepted).unwrap()[0].worked_hours, 2.0);
+    assert_eq!(lifecycle::weeks(&conn, original).unwrap()[2].worked_hours, 10.0);
+    reconciliation::TEST_TODAY.with(|t| t.set(None));
+}
+
+#[test]
+fn holiday_reconciliation_unclassified_boxing_day_does_not_become_ordinary_carry() {
+    use crate::payroll_evidence::{lifecycle, reconciliation};
+    use crate::gui_controls::acceptance::frame;
+    let (_dir, mut app, _) = historical_verification_fixture();
+    let (dec, december) = historical_verification_period(&app, 10, "30/11/2026");
+    let (jan, january) = historical_verification_period(&app, 11, "28/12/2026");
+    let conn = db(&app);
+    crate::public_holidays::tests::seed(&app.application.context.environment.cache_dir, 100);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2026, 12, 10)));
+    for (date, hours) in [("25/12/2026", 4), ("26/12/2026", 6)] {
+        let id = app.application.payroll_timesheet_repository.insert_public_holiday(december.id, 4, date).unwrap();
+        conn.execute("UPDATE payroll_timesheet_public_holidays SET hours=?1 WHERE id=?2", params![hours,id]).unwrap();
+    }
+    conn.execute("UPDATE payroll_timesheet_weeks SET public_holiday_hours=10 WHERE payroll_timesheet_id=?1 AND week_number=4", [december.id]).unwrap();
+    let original = historical_verification_submit(&mut app, &dec, &december, &[0, 0, 60]);
+    conn.execute("UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [original]).unwrap();
+    let original_path = path(&app, &dec, 1);
+    let original_bytes = std::fs::read(&original_path).unwrap();
+    reconciliation::TEST_TODAY.with(|clock| clock.set(chrono::NaiveDate::from_ymd_opt(2027, 1, 24)));
+    historical_verification_import(&mut app, "independent-ordinary.csv", &[("15/12/2026", 120), ("24/12/2026", 60)]);
+    assert_eq!(historical_verification_calculate(&app, &january, "28/12/2026").previous_cycle_minutes, 120);
+    app.operational_payroll_period.select(&jan, None);
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    historical_verification_import(&mut app, "holiday-review.csv", &[
+        ("15/12/2026", 120), ("25/12/2026", 240), ("26/12/2026", 360),
+    ]);
+    historical_verification_import(&mut app, "holiday-review-copy.csv", &[
+        ("15/12/2026", 120), ("25/12/2026", 240), ("26/12/2026", 360),
+    ]);
+    assert!(reconciliation::verify_receiving_allocations(&app.application, &conn, &january).is_err());
+    assert!(lifecycle::verify_candidate_evidence(&conn, january.id).is_err());
+    let calculated = historical_verification_calculate(&app, &january, "28/12/2026");
+    assert_eq!(calculated.previous_cycle_minutes, 60, "Unclassified historical holiday work must not become ordinary carry");
+    crate::payroll_timesheet_screen::tests::save_festive_holiday(&app.application, &jan, 1, "28/12/2026", 2.0);
+    app.operational_payroll_period.select(&jan, None);
+    let ctx = egui::Context::default();
+    crate::theme::apply_theme(&ctx, crate::config::ApplicationTheme::Light);
+    frame(&ctx, vec![], |ui| {
+        app.payroll_timesheet_screen.show(ui, &app.application, &jan, "January 2027");
+    }, "Public holiday evidence requires classification");
+    assert_eq!(generate(&mut app, &[1]).completed(), 1);
+    let january_path = path(&app, &jan, 1);
+    let text = pdf_extract::extract_text(&january_path).unwrap();
+    let compact = text.split_whitespace().collect::<String>();
+    assert!(compact.contains("2(28/12/2026)"));
+    assert!(text.contains("(Info only +1.00 hours)"));
+    assert!(!compact.contains("(25/12/2026)"));
+    assert!(!compact.contains("(26/12/2026)"));
+    assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+    assert_eq!(lifecycle::weeks(&conn, original).unwrap()[3].public_holiday_hours, 10.0);
+    assert!(lifecycle::latest(&conn, january.id).unwrap().is_none());
+    crate::payroll_snapshot_service::send_production_candidate(
+        &app.application.payroll_worked_item_repository, january.id, 1, "2026/27", 11,
+        &january_path, "fictional transport", || Ok(()),
+    ).unwrap();
+    let accepted = lifecycle::latest(&conn, january.id).unwrap().unwrap();
+    let week_one = &lifecycle::weeks(&conn, accepted).unwrap()[0];
+    assert_eq!((week_one.worked_hours, week_one.public_holiday_hours), (1.0, 2.0));
+    assert_eq!(lifecycle::latest(&conn, december.id).unwrap(), Some(original));
+
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn holiday_reconciliation_current_output_requires_dated_nonnegative_hours() {
+    let (_dir, app, _) = historical_verification_fixture();
+    let (_, january) = historical_verification_period(&app, 11, "28/12/2026");
+    let mut weeks = app.application.payroll_timesheet_repository.get_weeks(january.id).unwrap();
+    let dated = PayrollTimesheetPublicHoliday {
+        id: 1, payroll_timesheet_id: january.id, week_number: 1,
+        holiday_date: "28/12/2026".into(), hours: 2.0,
+    };
+    weeks[0].public_holiday_hours = 2.0;
+    assert!(validate_public_holidays_for_generation(&weeks, &[dated.clone()], None).is_ok());
+    for carry in [1.0, -1.0, -3.0] {
+        weeks[0].public_holiday_hours = 2.0 + carry;
+        assert!(validate_public_holidays_for_generation(&weeks, &[dated.clone()], None).unwrap_err().to_string().contains("inconsistent"));
+    }
+    assert!(validate_public_holidays_for_generation(&weeks, &[PayrollTimesheetPublicHoliday {
+        hours: -1.0, ..dated
+    }], None).unwrap_err().to_string().contains("zero or more"));
+}
+
+#[test]
+fn dashboard_calendar_dashboard_persisted_csv_and_selected_payslip_roster() {
+    let (directory, mut app, schedule) = fixture();
+    let repo = &app.application.repository;
+    repo.add_import_audit("2027-01-05 10:00:00", "/synthetic/good.csv", "", 4, 4, 0, "SUCCESS", None).unwrap();
+    repo.add_import_audit("2027-01-05 11:00:00", "/synthetic/bad.csv", "", 0, 0, 0, "FAILED", Some("Synthetic invalid header")).unwrap();
+    assert!(app.last_import.is_none());
+    app.application.context.config.folders.payslip_folder = directory.path().join("synthetic-payslips");
+    let conn = db(&app);
+    conn.execute("UPDATE personal_assistants SET employment_status='Inactive' WHERE id IN (2,3)", []).unwrap();
+    let selected_payslip = crate::payroll_file_naming::payslip_path(
+        &app.application.context.config.folders.payslip_folder, "PA2 Test", &schedule,
+    ).unwrap();
+    std::fs::create_dir_all(selected_payslip.parent().unwrap()).unwrap();
+    std::fs::write(selected_payslip, b"%PDF-1.4 synthetic").unwrap();
+    let standalone = directory.path().join("synthetic-pa3-p60.pdf");
+    std::fs::write(&standalone, b"%PDF-1.4 synthetic standalone").unwrap();
+    app.application.payroll_timesheet_email_repository
+        .register_document(3,"p60",&standalone,None).unwrap();
+    assert!(app.payslip_email_assistants().unwrap().iter().any(|pa| pa.id==3));
+
+    fn collect(shape: &egui::Shape, labels: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Text(text) => labels.push((text.galley.job.text.clone(), text.pos.y)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, labels)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut labels = Vec::new();
+    for _ in 0..2 {
+        let output = ctx.run(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1800.))),
+            ..Default::default()
+        }, |ctx| { egui::CentralPanel::default().show(ctx, |ui| app.draw_dashboard(ui)); });
+        labels.clear();
+        for shape in output.shapes { collect(&shape.shape, &mut labels); }
+    }
+    assert!(labels.iter().any(|(label,_)| label.starts_with("Latest recorded CSV file: bad.csv") && label.contains("Failed")));
+    assert!(labels.iter().any(|(label,_)| label.starts_with("Last successful CSV file: good.csv") && label.contains("4 imported")));
+    assert!(labels.iter().any(|(label,_)| label == "This session"));
+    assert!(labels.iter().any(|(label,_)| label.starts_with("Use View Imported Hours")));
+    assert!(labels.iter().any(|(label,_)| label.starts_with("Use View Payroll Schedule")));
+    let y = |title: &str| labels.iter().find(|(label,_)| label==title).unwrap().1;
+    let (timesheet,payslip) = (y("Timesheet Email Status"),y("Payslip Delivery Status"));
+    assert!(!labels.iter().any(|(label,y)| label=="PA2 Test" && *y>timesheet && *y<payslip));
+    assert!(labels.iter().any(|(label,y)| label=="PA2 Test" && *y>payslip));
+    assert!(!labels.iter().any(|(label,y)| label=="PA3 Test" && *y>payslip));
 }

@@ -103,6 +103,7 @@ pub struct PayrollTimesheetScreen {
     mileage_editor: Option<mileage_editor::MileageEditor>,
     sickness_ui: sickness_editor::SicknessUi,
     selected_pa: Option<i64>,
+    imported_evidence_pending: bool,
     leaving_note_suggestions: HashMap<i64, String>,
     pending_pa: Option<i64>,
     // Active PA first, followed by previously active PAs. Unvisited PAs
@@ -143,6 +144,7 @@ impl PayrollTimesheetScreen {
             mileage_editor: None,
             sickness_ui: Default::default(),
             selected_pa: None,
+            imported_evidence_pending: false,
             leaving_note_suggestions: HashMap::new(),
             pending_pa: None,
             dropdown_pas: Vec::new(),
@@ -177,6 +179,10 @@ impl PayrollTimesheetScreen {
     pub fn open_active(&mut self) {
         self.historical_preparations = false;
         self.reload();
+    }
+
+    pub(crate) fn historical_csv_imported(&mut self) {
+        self.imported_evidence_pending = true;
     }
 
     pub fn reload(&mut self) {
@@ -217,6 +223,14 @@ impl PayrollTimesheetScreen {
         operational_schedule: &PayrollSchedule,
         period_label: &str,
     ) {
+        if self.imported_evidence_pending {
+            if self.has_unsaved_changes() {
+                ui.label("Historical hours imported. Save or discard edits to refresh the reconciliation review.");
+            } else {
+                self.reload_evidence_preserving_selection();
+                self.imported_evidence_pending = false;
+            }
+        }
         let mut historical = self.historical_preparations;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut historical, false, "Active PAs");
@@ -232,6 +246,7 @@ impl PayrollTimesheetScreen {
         }
         let frame = ui.ctx().cumulative_frame_nr();
         if !self.has_unsaved_changes()
+            && self.restore_selection.is_none()
             && self.last_frame.is_some_and(|previous| frame > previous + 1)
         {
             self.reload();
@@ -394,6 +409,9 @@ impl PayrollTimesheetScreen {
                             .map(|value| format_decimal_hours(value))
                             .unwrap_or_default();
                         ui.label(previous);
+                        if record.previous_cycle_hours.is_some_and(|hours| hours != 0.0) {
+                            ui.label("Included in Week 1 Worked (Info only)");
+                        }
                     });
 
                     ui.add_enabled_ui(!read_only, |ui| {
@@ -903,7 +921,9 @@ impl PayrollTimesheetScreen {
             .map(parse_actual_in_lieu).transpose()?;
         if let Some(hours) = returned_hours {
             let (record, weeks, _) = &self.weeks[index];
-            if !self.preparation_is_dirty(record, weeks) {
+            if !self.preparation_is_dirty(record, weeks)
+                && !self.public_holidays[index].iter().any(|row| row.id < 0)
+            {
                 let id = record.id;
                 application.payroll_timesheet_repository.save_actual_in_lieu_hours(id, hours)?;
                 self.weeks[index].0.actual_in_lieu_hours = hours;
@@ -962,9 +982,9 @@ impl PayrollTimesheetScreen {
             self.preparation_baselines.get(&record.id),
             returned_hours,
         )?;
-        if edited_holidays.iter().any(|row| row.id < 0 && row.hours > 0.0) {
+        if edited_holidays.iter().any(|row| row.id < 0) {
             let saved = application.payroll_timesheet_repository.get_public_holidays(record.id)?;
-            for row in edited_holidays.iter_mut().filter(|row| row.id < 0 && row.hours > 0.0) {
+            for row in edited_holidays.iter_mut().filter(|row| row.id < 0) {
                 let stored = saved.iter().find(|stored| {
                     stored.week_number == row.week_number
                         && crate::date_utils::same(&stored.holiday_date, &row.holiday_date)
@@ -1259,7 +1279,7 @@ impl PayrollTimesheetScreen {
                     .payroll_timesheet_repository
                     .get_public_holidays(record.id)?;
                 if stage == crate::payroll_evidence::lifecycle::Stage::Editable && !duplicates {
-                    suggest_missing_festive_holidays(record.id, &holiday_definitions, &mut holidays);
+                    suggest_missing_public_holidays(record.id, &holiday_definitions, &mut holidays);
                 }
                 self.preparation_baselines.insert(
                     record.id,
@@ -1445,7 +1465,7 @@ impl PayrollTimesheetScreen {
             // --------------------------------------------------------
 
             // New preparations receive the full calendar. Existing preparations
-            // retain their rows and offer missing festive dates as unsaved fields.
+            // retain their rows and offer missing calendar dates as unsaved fields.
             if !existing_personal_assistant_ids.contains(&assistant.id) {
                 application
                     .payroll_timesheet_repository
@@ -1455,7 +1475,9 @@ impl PayrollTimesheetScreen {
             let mut holidays = application
                 .payroll_timesheet_repository
                 .get_public_holidays(record.id)?;
-            suggest_missing_festive_holidays(record.id, &holiday_definitions, &mut holidays);
+            if stage == crate::payroll_evidence::lifecycle::Stage::Editable {
+                suggest_missing_public_holidays(record.id, &holiday_definitions, &mut holidays);
+            }
 
             self.preparation_baselines.insert(
                 record.id,
@@ -1699,7 +1721,10 @@ fn save_preparation_record(
     let legacy_draft = crate::payroll_evidence::manual_preparation::latest(
         &*crate::payroll_evidence::open(application)?, record.id,
     )?.is_some();
-    let changed = legacy_draft || baseline.is_none_or(|baseline| {
+    // Suggested rows are part of the on-screen baseline so simply opening
+    // preparation stays clean. An explicit Save still records them, including zero.
+    let changed = legacy_draft || public_holidays.iter().any(|row| row.id < 0)
+        || baseline.is_none_or(|baseline| {
         baseline.payroll_department_notes != record.payroll_department_notes
             || !optional_hours_equal(baseline.previous_cycle_hours, record.previous_cycle_hours)
             || !weeks_equal(&baseline.weeks, &weeks)
@@ -1893,7 +1918,7 @@ fn weeks_equal(left: &[PayrollTimesheetWeek], right: &[PayrollTimesheetWeek]) ->
         })
 }
 
-fn suggest_missing_festive_holidays(
+fn suggest_missing_public_holidays(
     record_id: i64,
     definitions: &[(i64, String)],
     holidays: &mut Vec<PayrollTimesheetPublicHoliday>,
@@ -1902,10 +1927,7 @@ fn suggest_missing_festive_holidays(
 
     for (week_number, label) in definitions {
         let Some(date) = parse_date(label) else { continue };
-        // The actual dates and their published substitutes fall on 25–28 December.
-        if date.month() != 12 || !(25..=28).contains(&date.day())
-            || holidays.iter().any(|row| crate::date_utils::same(&row.holiday_date, label))
-        {
+        if holidays.iter().any(|row| crate::date_utils::same(&row.holiday_date, label)) {
             continue;
         }
         holidays.push(PayrollTimesheetPublicHoliday {
@@ -2326,6 +2348,46 @@ pub(crate) mod tests {
                 params![id, name, status],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn dashboard_calendar_existing_january_draft_saves_zero_suggestions_only_on_save() {
+        use crate::gui_controls::acceptance::{click, frame};
+        let (_dir, app) = test_application();
+        crate::public_holidays::tests::seed(&app.context.environment.cache_dir, 100);
+        let schedule = insert_schedule(&app, "2026/27", 11, "28/12/2026", "22/01/2027");
+        insert_pa(&app, 1, "Synthetic", Some("Active"));
+        let repo = &app.payroll_timesheet_repository;
+        let record = repo.insert("2026/27", 11, 1, None, "fixture").unwrap();
+        let dates = ["28/12/2026", "04/01/2027", "11/01/2027", "18/01/2027"].map(str::to_owned);
+        repo.create_missing_weeks(record, &dates, &[0.; 4]).unwrap();
+        let existing = repo.insert_public_holiday(record, 1, "28/12/2026").unwrap();
+        setup_connection(&app).execute(
+            "UPDATE payroll_timesheet_public_holidays SET hours=2 WHERE id=?1", [existing],
+        ).unwrap();
+        setup_connection(&app).execute(
+            "UPDATE payroll_timesheet_weeks SET public_holiday_hours=2 WHERE payroll_timesheet_id=?1 AND week_number=1", [record],
+        ).unwrap();
+        let mut screen = PayrollTimesheetScreen::new();
+        let ctx = egui::Context::default();
+        let label = "Save Synthetic Test";
+        let (pos, dirty) = frame(&ctx, vec![], |ui| screen.show(ui, &app, &schedule, "January"), label);
+        assert!(!dirty);
+        assert!(!screen.has_unsaved_changes());
+        let suggestion = screen.public_holidays[0].iter().find(|h| h.holiday_date=="01/01/2027").unwrap();
+        assert_eq!((suggestion.week_number, suggestion.hours), (1, 0.0));
+        assert!(suggestion.id < 0);
+        assert_eq!(repo.get_public_holidays(record).unwrap().len(), 1);
+        click(&ctx, pos, |ui| screen.show(ui, &app, &schedule, "January"), label);
+        for _ in 0..2 {
+            let holidays = repo.get_public_holidays(record).unwrap();
+            assert_eq!(holidays.len(), 2);
+            assert!(holidays.iter().any(|h| h.id==existing && h.hours==2.0));
+            assert!(holidays.iter().any(|h| h.id>0 && h.holiday_date=="01/01/2027" && h.hours==0.0));
+            assert_eq!(repo.get_weeks(record).unwrap()[0].public_holiday_hours, 2.0);
+            assert!(!screen.has_unsaved_changes());
+            screen.load(&app, &schedule, "January").unwrap();
+        }
     }
 
     #[test]

@@ -2156,6 +2156,13 @@ impl DirectPaymentApp {
     fn payslip_email_assistants(
         &self,
     ) -> Result<Vec<crate::models::PersonalAssistant>, Box<dyn std::error::Error>> {
+        self.payslip_assistants(true)
+    }
+
+    fn payslip_assistants(
+        &self,
+        include_standalone_documents: bool,
+    ) -> Result<Vec<crate::models::PersonalAssistant>, Box<dyn std::error::Error>> {
         let mut assistants = if self.operational_payroll_period.selected.is_some() {
             self.selected_period_assistants()?.into_iter().filter(Self::current_email_pa).collect()
         } else {
@@ -2192,7 +2199,9 @@ impl DirectPaymentApp {
             if !assistants
                 .iter()
                 .any(|selected| selected.id == assistant.id)
-                && (revised || retained_ordinary || self.application.payroll_timesheet_email_repository.documents_for_pa(assistant.id)?.iter().any(|d| !matches!(d.delivery_state, crate::payroll_timesheet_email_repository::EmailDeliveryState::Sent { .. })))
+                && (revised || retained_ordinary || (include_standalone_documents
+                    && self.application.payroll_timesheet_email_repository.documents_for_pa(assistant.id)?
+                        .iter().any(|d| !matches!(d.delivery_state, crate::payroll_timesheet_email_repository::EmailDeliveryState::Sent { .. }))))
             {
                 assistants.push(assistant);
             }
@@ -2680,6 +2689,7 @@ impl DirectPaymentApp {
         };
         self.file_status = Some((self.status_message.clone(), summary.archived_paths.clone()));
         if summary.files_succeeded > 0 {
+            self.payroll_timesheet_screen.historical_csv_imported();
             if let Err(e) = self.duplicate_ui.refresh(&self.application, None) {
                 self.status_message = format!("Import retained; duplicate preflight failed: {e}");
             }
@@ -2874,6 +2884,30 @@ impl DirectPaymentApp {
 
             dashboard_status_panel(ui, 0, theme, |ui| {
                 ui.heading("Import Summary");
+                match self.application.repository.recent_csv_import_results() {
+                    Ok(results) if results.is_empty() => {
+                        ui.label("No CSV import result recorded.");
+                    }
+                    Ok(results) => {
+                        for (index, result) in results.iter().enumerate() {
+                            let label = if index == 0 { "Latest recorded CSV file" }
+                                else { "Last successful CSV file" };
+                            let filename = std::path::Path::new(&result.filename).file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("Filename unavailable");
+                            let status = match result.status.as_str() {
+                                "SUCCESS" => "Succeeded",
+                                "REFUSED" => "Refused",
+                                "FAILED" => "Failed",
+                                other => other,
+                            };
+                            ui.label(format!("{label}: {filename} · {} · {status} · {} imported, {} skipped",
+                                result.recorded_at, result.imported, result.skipped));
+                        }
+                    }
+                    Err(error) => { ui.label(format!("CSV import history unavailable: {error}")); }
+                }
+                ui.strong("This session");
 
                 match &self.last_import {
                     Some(summary) => {
@@ -2900,7 +2934,7 @@ impl DirectPaymentApp {
                     }
 
                     None => {
-                        ui.label("No import performed yet.");
+                        ui.label("No CSV import summary in this session. Use Import Hours CSV to start.");
                     }
                 }
             });
@@ -3773,6 +3807,15 @@ impl DirectPaymentApp {
             &message_id,
             &bytes,
             |locked| {
+                if !intent.resend {
+                    let record = self.application.payroll_timesheet_repository
+                        .get_for_cycle_and_pa(&schedule.payroll_year, schedule.cycle_number, assistant.id)?
+                        .filter(|record| record.id == intent.record)
+                        .ok_or("Payroll record changed during claim")?;
+                    crate::payroll_evidence::reconciliation::verify_receiving_allocations(
+                        &self.application, locked, &record,
+                    )?;
+                }
                 if self.email_settings_digest()? != batch.approved_settings {
                     return Err("Email settings changed during claim".into());
                 }
@@ -3913,6 +3956,13 @@ impl DirectPaymentApp {
 
         ui.separator();
         ui.heading("Payslip Delivery Status");
+        let payslip_assistants = match self.payslip_assistants(false) {
+            Ok(assistants) => assistants,
+            Err(error) => {
+                ui.label(format!("Unable to load payslip recipients: {error}"));
+                return;
+            }
+        };
         egui::Grid::new("payslip_email_status")
             .num_columns(3)
             .striped(true)
@@ -3922,7 +3972,7 @@ impl DirectPaymentApp {
                 ui.label("Recorded");
                 ui.end_row();
 
-                for assistant in assistants {
+                for assistant in payslip_assistants {
                     let name = format!("{} {}", assistant.first_name, assistant.surname);
                     let status = self
                         .application
@@ -4947,7 +4997,7 @@ fn draw_timesheets(
     imported_ui.begin_frame(app);
 
     if timesheets.is_empty() {
-        ui.label("No timesheets loaded.");
+        ui.label("Use View Imported Hours to load the stored hours.");
         return;
     }
 
@@ -5824,7 +5874,7 @@ fn draw_payroll_schedule(ui: &mut egui::Ui, schedules: &[PayrollSchedule]) {
     ui.heading("Payroll Schedule");
 
     if schedules.is_empty() {
-        ui.label("No payroll schedule loaded.");
+        ui.label("Use View Payroll Schedule to load the stored schedules.");
         return;
     }
 

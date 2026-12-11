@@ -14,6 +14,7 @@ const CARRY_FORWARD: &str = "Extra hours not included in previous payroll — ca
 
 struct HistoricalRow {
     review: reconciliation::HistoricalReview,
+    eligible_minutes: Option<i64>,
 }
 
 struct ReviewData {
@@ -22,6 +23,7 @@ struct ReviewData {
     manual_saved: bool,
     plan: Option<reconciliation::Plan>,
     change: Option<reconciliation::Changes>,
+    receiving_weeks: Vec<reconciliation::ReceivingWeekReview>,
     audit: Vec<audit::Entry>,
 }
 impl ReviewUi {
@@ -53,12 +55,20 @@ impl ReviewUi {
         } else {
             None
         };
+        let receiving_weeks = if plan.is_some() {
+            reconciliation::receiving_week_reviews(app, record, preflight)?
+        } else {
+            Vec::new()
+        };
         let rows = self.historical_rows.entry(record.id).or_default();
         let reviews = plan
             .as_ref()
             .map_or(&[][..], |plan| plan.historical_reviews.as_slice());
         rows.clear();
-        rows.extend(reviews.iter().cloned().map(|review| HistoricalRow { review }));
+        rows.extend(reviews.iter().cloned().map(|review| {
+            let eligible_minutes = reconciliation::individual_review_minutes(app, &review).ok().flatten();
+            HistoricalRow { review, eligible_minutes }
+        }));
         self.cached.insert(
             record.id,
             ReviewData {
@@ -68,6 +78,7 @@ impl ReviewUi {
                     && lifecycle::latest(&db, record.id)?.is_some(),
                 plan,
                 change,
+                receiving_weeks,
                 audit: audit::history(app, record)?,
             },
         );
@@ -168,7 +179,92 @@ impl ReviewUi {
                 if data.replacement {
                     ui.label("Earlier submission retained: amend and save preparation, then generate the replacement PDF. Sending remains a separate explicit action.");
                 }
+                if !data.receiving_weeks.is_empty() {
+                    ui.strong("Historical weekly reconciliation");
+                    for week in &data.receiving_weeks {
+                        let comparison = &week.comparison;
+                        let start = comparison.start.format("%d/%m/%Y");
+                        let end = (comparison.start + chrono::Duration::days(6)).format("%d/%m/%Y");
+                        ui.push_id((record.id, week.origin.id, &comparison.key), |ui| {
+                            ui.group(|ui| {
+                                ui.strong(format!("{name} · {start} to {end}"));
+                                if let Some(date) = comparison.work_date {
+                                    ui.label(format!("Dated shift on {}", date.format("%d/%m/%Y")));
+                                }
+                                ui.label(format!(
+                                    "{}: {:.2}h",
+                                    if comparison.opaque { "Unallocated submitted hours" }
+                                    else if comparison.work_date.is_some() { "Accepted submitted shift hours" }
+                                    else { "Accepted submitted hours" },
+                                    comparison.submitted as f64 / 60.0,
+                                ));
+                                if let Some(actual) = comparison.actual {
+                                    ui.label(format!("Actual supported by current evidence: {:.2}h · Difference: {:+.2}h",
+                                        actual as f64 / 60.0, comparison.difference as f64 / 60.0));
+                                } else if week.confirmed_zero {
+                                    ui.label(format!("Confirmed actual: 0.00h · Difference: {:+.2}h", comparison.difference as f64 / 60.0));
+                                } else {
+                                    ui.label("Actual hours unverified. Missing work evidence does not confirm zero.");
+                                }
+                                if week.applied != 0 {
+                                    ui.label(format!("Previously accepted in another payroll: {:+.2}h", week.applied as f64 / 60.0));
+                                }
+                                if week.held {
+                                    ui.label("Outstanding adjustment held for reassessment.");
+                                }
+                                if week.eligible != 0 {
+                                    let status = if data.manual_saved { "Eligible for Week 1 review" } else { "Included in Week 1 Worked (Info only)" };
+                                    ui.label(format!("{status}: {:+.2}h", week.eligible as f64 / 60.0));
+                                }
+                                if week.pending {
+                                    ui.label(format!("{}: {:+.2}h",
+                                        if week.requires_complete && comparison.actual.is_none() && !week.confirmed_zero { "Remaining if zero is confirmed" } else { "Remaining for review" },
+                                        comparison.residual as f64 / 60.0));
+                                    let key = (week.origin.id, format!("{}:{}", week.signature, comparison.key));
+                                    let mut complete = self.complete.contains(&key);
+                                    if week.requires_complete {
+                                        let label = if comparison.actual.is_none() {
+                                            "I confirm no actual work took place in this week"
+                                        } else {
+                                            "I confirm actual evidence for this week is complete"
+                                        };
+                                        if ui.checkbox(&mut complete, label).changed() {
+                                            if complete { self.complete.insert(key.clone()); }
+                                            else { self.complete.remove(&key); }
+                                        }
+                                    }
+                                    if ui.add_enabled(!preparation_dirty && (!week.requires_complete || complete),
+                                                      egui::Button::new("Carry correction forward")).clicked() {
+                                        match week.approve(app, complete) {
+                                            Ok(()) => {
+                                                self.complete.remove(&key);
+                                                self.error.clear();
+                                                changed = true;
+                                            }
+                                            Err(error) => self.error = error.to_string(),
+                                        }
+                                    }
+                                } else if !week.held && week.eligible == 0 {
+                                    ui.label("No further adjustment outstanding.");
+                                }
+                            });
+                        });
+                    }
+                }
                 if let Some(plan) = &data.plan {
+                    if !plan.holiday_reviews.is_empty() {
+                        ui.strong("Public holiday evidence requires classification");
+                        for review in &plan.holiday_reviews {
+                            ui.group(|ui| {
+                                ui.strong(format!("{name} · Public Holiday · {}", review.date.format("%d/%m/%Y")));
+                                ui.label(format!(
+                                    "Accepted Public Holiday: {:.2}h · Unclassified work evidence: {:.2}h",
+                                    review.submitted_hours, review.observed_minutes as f64 / 60.0,
+                                ));
+                                ui.label("Category unverified. The affected comparison is held for review.");
+                            });
+                        }
+                    }
                     for notice in &plan.notices {
                         ui.label(notice);
                     }
@@ -183,6 +279,10 @@ impl ReviewUi {
                                 ui.strong(format!("Historical payment review — {}", review.evidence.pa_name));
                                 ui.label(format!("{}: {} – {}, {:.2} hours", review.evidence.label(), review.evidence.start, review.evidence.end, review.evidence.minutes as f64 / 60.0));
                                 ui.label("This historical payroll is settled, but retained evidence cannot establish whether this shift was included. Original payroll totals will remain unchanged.");
+                                match row.eligible_minutes {
+                                    Some(minutes) => { ui.label(format!("Eligible adjustment if approved: {:+.2}h", minutes as f64 / 60.0)); }
+                                    _ => { ui.label("No verified individual adjustment amount. Review the weekly balance."); }
+                                }
                                 let mut decision = None;
                                 for (label, choice) in [
                                     (INCLUDED, reconciliation::HistoricalDecision::AlreadyPaid),

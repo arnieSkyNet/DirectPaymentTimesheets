@@ -177,7 +177,7 @@ impl PayrollWorkedItemRepository {
         let transaction = self.connection.unchecked_transaction()?;
         crate::payroll_evidence::lifecycle::ensure_generatable(&transaction, payroll_timesheet_id)
             .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?;
-        let signature = crate::payroll_evidence::lifecycle::candidate_signature(
+        let signature = crate::payroll_evidence::lifecycle::generated_candidate_signature(
             &transaction,
             payroll_timesheet_id,
         )

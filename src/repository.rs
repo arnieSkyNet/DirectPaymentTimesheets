@@ -9,6 +9,14 @@ use crate::models::TimesheetEntry;
 pub const LOCAL_CORRECTION_ACTOR_ID: &str = "local_employer";
 const CORRECTION_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
 
+pub(crate) struct CsvImportAuditResult {
+    pub recorded_at: String,
+    pub filename: String,
+    pub imported: i64,
+    pub skipped: i64,
+    pub status: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimesheetCorrectionAction {
@@ -406,6 +414,26 @@ impl TimesheetRepository {
         )?;
 
         Ok(())
+    }
+
+    /// The most recent recorded file outcome, plus the previous success
+    /// when the newest outcome was a refusal or failure.
+    pub(crate) fn recent_csv_import_results(&self) -> Result<Vec<CsvImportAuditResult>> {
+        self.connection.prepare(
+            "SELECT import_time,original_filename,rows_imported,rows_skipped,status
+             FROM import_audit
+             WHERE id=(SELECT MAX(id) FROM import_audit)
+                OR id=(SELECT MAX(id) FROM import_audit WHERE status='SUCCESS')
+             ORDER BY id DESC",
+        )?.query_map([], |row| {
+            Ok(CsvImportAuditResult {
+                recorded_at: row.get(0)?,
+                filename: row.get(1)?,
+                imported: row.get(2)?,
+                skipped: row.get(3)?,
+                status: row.get(4)?,
+            })
+        })?.collect()
     }
 
     #[cfg(test)]

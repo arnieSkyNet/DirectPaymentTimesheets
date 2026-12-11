@@ -57,6 +57,7 @@ pub fn latest(db: &Connection, record: i64) -> Result<Option<i64>> {
 }
 /// Called inside the same transaction as successful submission state persistence.
 pub fn archive_submission(db: &Connection, record: i64, at: &str) -> Result<()> {
+    verify_preserved_applications(db, record, None)?;
     let (path,digest):(String,String) = db.query_row("SELECT pdf_path,pdf_sha256 FROM payroll_timesheet_snapshot_states WHERE payroll_timesheet_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let retained:Option<Vec<u8>>=db.query_row("SELECT d.pdf_bytes FROM timesheet_documents d JOIN payroll_timesheet_snapshot_states s ON s.document_id=d.id WHERE s.payroll_timesheet_id=?1",[record],|r|r.get(0)).optional()?.flatten();
     let bytes = if retained.is_some() {
@@ -286,7 +287,7 @@ pub fn verify_candidate_evidence(db: &Connection, record: i64) -> Result<()> {
             [record],
             |r| r.get(0),
         )?;
-        if signature != candidate_signature(db, record)? {
+        if signature != generated_candidate_signature(db, record)? {
             return Err(
                 "Sickness correction evidence changed; regenerate before first delivery".into(),
             );
@@ -300,13 +301,16 @@ pub fn verify_candidate_evidence(db: &Connection, record: i64) -> Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(old) = recorded {
-        if old != candidate_signature(db, record)? {
+    if let Some(old) = recorded.as_ref() {
+        if *old != generated_candidate_signature(db, record)? {
             return Err(
                 "Payroll evidence changed after PDF generation; reopen preparation and regenerate"
                     .into(),
             );
         }
+    }
+    if recorded.is_none() && !allocated_corrections(db, record)?.is_empty() {
+        return Err("Correction allocation lacks a generated candidate check; regenerate before sending".into());
     }
     if crate::timesheet_amendments::saved(db, record)? {
         return crate::timesheet_amendments::verify_generated(db, record);
@@ -355,6 +359,7 @@ pub fn verify_candidate_evidence(db: &Connection, record: i64) -> Result<()> {
 // All first sends, including amendments and sickness corrections, must still
 // fit the accepted ledger by the time the delivery transaction claims them.
 fn verify_candidate_accounting(db: &Connection, record: i64) -> Result<()> {
+    verify_preserved_applications(db, record, None)?;
     let consumed: bool = db.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM payroll_timesheet_worked_item_snapshots candidate
@@ -382,6 +387,60 @@ fn verify_candidate_accounting(db: &Connection, record: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn allocated_corrections(db: &Connection, record: i64) -> rusqlite::Result<Vec<(i64, i64)>> {
+    db.prepare(
+        "SELECT correction_id,minutes FROM payroll_correction_applications
+         WHERE payroll_timesheet_id=?1 ORDER BY correction_id",
+    )?
+    .query_map([record], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
+/// Retain accepted minutes in a replacement. An additional same-sign amount
+/// is subject to the normal balance check at first-send claim; releasing or
+/// reversing accepted minutes requires a separate accounting operation.
+pub(crate) fn verify_preserved_applications(
+    db: &Connection,
+    record: i64,
+    attempt: Option<i64>,
+) -> Result<()> {
+    let changed: bool = db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM payroll_submission_corrections a
+            WHERE a.submission_id=(SELECT MAX(id) FROM payroll_submissions WHERE payroll_timesheet_id=?1)
+              AND NOT EXISTS(
+                SELECT 1 FROM payroll_correction_applications c
+                WHERE ?2 IS NULL AND c.payroll_timesheet_id=?1
+                  AND c.correction_id=a.correction_id
+                  AND ((a.minutes>0 AND c.minutes>=a.minutes) OR (a.minutes<0 AND c.minutes<=a.minutes))
+                UNION ALL
+                SELECT 1 FROM timesheet_attempt_corrections c
+                WHERE c.attempt_id=?2 AND c.correction_id=a.correction_id
+                  AND ((a.minutes>0 AND c.minutes>=a.minutes) OR (a.minutes<0 AND c.minutes<=a.minutes))
+              )
+        )",
+        params![record, attempt],
+        |row| row.get(0),
+    )?;
+    if changed {
+        return Err("Accepted correction allocations must be preserved in a replacement; review the accounting before sending".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn generated_candidate_signature(db: &Connection, record: i64) -> Result<String> {
+    let evidence = candidate_signature(db, record)?;
+    let applications = allocated_corrections(db, record)?;
+    let unresolved = crate::timesheet_delivery::unresolved_carry_attempts(db, record)?;
+    if applications.is_empty() && unresolved.is_empty() {
+        return Ok(evidence);
+    }
+    Ok(format!(
+        "lifecycle-v1:{}",
+        hash(&serde_json::to_string(&(evidence, applications, unresolved))?)
+    ))
 }
 
 pub fn ensure_editable(db: &Connection, id: i64) -> Result<()> {
@@ -524,6 +583,33 @@ pub fn candidate_signature(db: &Connection, id: i64) -> Result<String> {
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?
         ))
+    })? {
+        values.push(row?);
+    }
+    let mut statement = db.prepare(
+        "SELECT d.id,d.submission_id,d.kind,d.evidence_key,d.evidence
+         FROM payroll_reconciliation_decisions d
+         JOIN payroll_timesheets p ON p.id=d.payroll_timesheet_id
+         WHERE p.personal_assistant_id=?1",
+    )?;
+    for row in statement.query_map([pa], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })? {
+        values.push(format!("reconciliation:{}", hash(&serde_json::to_string(&row?)?)));
+    }
+    let mut statement = db.prepare(
+        "SELECT e.id,e.review_signature FROM shift_change_events e
+         JOIN payroll_timesheets p ON p.id=e.source_id
+         WHERE e.source='historical_payment_dismissal' AND p.personal_assistant_id=?1",
+    )?;
+    for row in statement.query_map([pa], |row| {
+        Ok(format!("dismissal:{}:{}", row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })? {
         values.push(row?);
     }

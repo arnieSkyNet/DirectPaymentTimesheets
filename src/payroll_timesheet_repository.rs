@@ -824,8 +824,10 @@ impl PayrollTimesheetRepository {
                         "Public-holiday entry already exists. Reload preparation.".into(),
                     ));
                 }
-                if holiday.hours == 0.0 {
-                    continue;
+                if stage != crate::payroll_evidence::lifecycle::Stage::Editable {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "New public-holiday suggestions require an editable preparation. Reload the screen.".into(),
+                    ));
                 }
                 let date = crate::date_utils::parse_input(&holiday.holiday_date).ok();
                 let week_start = weeks.iter().find(|week| week.week_number == holiday.week_number)

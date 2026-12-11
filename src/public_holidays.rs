@@ -576,7 +576,15 @@ pub(crate) mod tests {
                     "2026-08-31",
                     "2026-12-25",
                     "2026-12-28",
+                    // GOV.UK England and Wales, verified 11 December 2026.
                     "2027-01-01",
+                    "2027-03-26",
+                    "2027-03-29",
+                    "2027-05-03",
+                    "2027-05-31",
+                    "2027-08-30",
+                    "2027-12-27",
+                    "2027-12-28",
                 ],
                 PublicHolidayRegion::Scotland => vec![
                     "2026-01-01",
@@ -668,6 +676,28 @@ pub(crate) mod tests {
         );
         assert_eq!(ni.binding.dates, vec![date("2026-07-13")]);
     }
+    #[test]
+    fn dashboard_calendar_full_2027_england_and_wales_fixture_and_partial_warning() {
+        let root = tempfile::tempdir().unwrap();
+        seed(root.path(), 100);
+        let start = date("2027-01-01");
+        let end = date("2027-12-31");
+        let region = PublicHolidayRegion::EnglandAndWales;
+        let full = period(root.path(), region, start, end, 100);
+        assert!(full.warnings.is_empty());
+        assert_eq!(full.binding.dates, [
+            "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
+            "2027-08-30", "2027-12-25", "2027-12-26", "2027-12-27", "2027-12-28",
+        ].map(date));
+        let mut partial: serde_json::Value = serde_json::from_slice(&fixture()).unwrap();
+        partial[region.key()]["events"].as_array_mut().unwrap()
+            .retain(|event| event["date"] != "2027-08-30");
+        publish(root.path(), &serde_json::to_vec(&partial).unwrap(), 100).unwrap();
+        let partial = period(root.path(), region, start, end, 100);
+        assert!(partial.warnings.iter().any(|warning| warning.contains("published coverage appears incomplete")));
+        assert!(partial.binding.dates.contains(&date("2027-01-01")));
+    }
+
     #[test]
     fn festive_work_dates_and_published_substitutes_respect_the_payroll_boundary() {
         let root = tempfile::tempdir().unwrap();

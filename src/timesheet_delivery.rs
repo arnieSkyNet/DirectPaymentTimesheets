@@ -111,6 +111,21 @@ pub struct Intent {
 pub fn blocked(db: &Connection, record: i64) -> rusqlite::Result<bool> {
     db.query_row("SELECT EXISTS(SELECT 1 FROM timesheet_delivery_attempts WHERE payroll_timesheet_id=?1 AND outcome='uncertain' AND resolved_at IS NULL)", [record], |r|r.get(0))
 }
+pub(crate) fn unresolved_carry_attempts(db: &Connection, record: i64) -> rusqlite::Result<Vec<i64>> {
+    db.prepare(
+        "SELECT a.id FROM timesheet_delivery_attempts a
+         JOIN payroll_timesheets prior ON prior.id=a.payroll_timesheet_id
+         JOIN payroll_timesheets candidate ON candidate.id=?1
+         WHERE prior.personal_assistant_id=candidate.personal_assistant_id
+           AND prior.id<>candidate.id AND a.classification='first_send'
+           AND a.outcome='uncertain' AND a.resolved_at IS NULL
+           AND EXISTS(SELECT 1 FROM timesheet_attempt_corrections c WHERE c.attempt_id=a.id)
+         ORDER BY a.id",
+    )?
+    .query_map([record], |row| row.get(0))?
+    .collect()
+}
+
 /// An unresolved first send holds the correction until acceptance or rejection.
 pub fn correction_reserved(db: &Connection, record: i64, correction: i64) -> rusqlite::Result<bool> {
     db.query_row(
@@ -246,11 +261,14 @@ where
         return Err("Approved PDF digest changed".into());
     }
     if !intent.resend {
-        crate::payroll_evidence::lifecycle::verify_candidate_evidence(&tx, intent.record)?;
         let competing:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM payroll_timesheet_worked_item_snapshots s JOIN timesheet_attempt_items i ON (s.timesheet_id IS NOT NULL AND s.timesheet_id=i.timesheet_id) OR (s.direct_shift_id IS NOT NULL AND s.direct_shift_id=i.direct_shift_id) JOIN timesheet_delivery_attempts a ON a.id=i.attempt_id WHERE s.payroll_timesheet_id=?1 AND a.payroll_timesheet_id<>?1 AND a.outcome='uncertain' AND a.resolved_at IS NULL UNION SELECT 1 FROM payroll_correction_applications c JOIN timesheet_attempt_corrections i ON i.correction_id=c.correction_id JOIN timesheet_delivery_attempts a ON a.id=i.attempt_id WHERE c.payroll_timesheet_id=?1 AND a.payroll_timesheet_id<>?1 AND a.outcome='uncertain' AND a.resolved_at IS NULL)",[intent.record],|r|r.get(0))?;
         if competing {
             return Err("Represented work/corrections belong to another unresolved attempt; resolve it before sending".into());
         }
+        if !unresolved_carry_attempts(&tx, intent.record)?.is_empty() {
+            return Err("Another payroll for this PA has an unresolved delivery with correction allocations; review it before sending".into());
+        }
+        crate::payroll_evidence::lifecycle::verify_candidate_evidence(&tx, intent.record)?;
     }
     retain_current_bytes(&tx, intent.record, pdf)?;
     let submission: Option<i64> = if intent.resend {
@@ -287,6 +305,7 @@ fn finalise(db: &Connection, attempt: i64, accepted: bool, at: &str) -> Result<(
     if !accepted {
         return Ok(());
     }
+    crate::payroll_evidence::lifecycle::verify_preserved_applications(db, record, Some(attempt))?;
     // A document can enter the financial ledger only once. A resend has
     // already returned above; replay of an accepted intent is handled at claim.
     let already_submitted: bool = db.query_row(

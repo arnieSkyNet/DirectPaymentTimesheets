@@ -944,6 +944,24 @@ fn individual_then_aggregate_negative_differences_are_not_counted_twice() {
     .unwrap();
     reconciliation::sync_settled_corrections(&app, 1).unwrap();
     let change = reconciliation::changes(&app, &r).unwrap();
+    assert_eq!(change.components.len(), 1);
+    assert!(change.components[0].aggregate);
+    assert_eq!(change.components[0].minutes, -240);
+    assert!(change.requires_complete);
+
+    // An older build could have posted the retained shift's -60 separately.
+    // The weekly proposal must credit that ledger entry rather than repeat it.
+    let db = open(&app).unwrap();
+    let sid = lifecycle::latest(&db, r.id).unwrap().unwrap();
+    let key = format!("submission:{sid}:direct:{id}|fictional-prior-approval|0");
+    db.execute(
+        "INSERT INTO payroll_corrections
+            (personal_assistant_id,origin_payroll_timesheet_id,submission_id,evidence_key,
+             source,source_id,work_date,minutes,reason,created_at)
+         VALUES (1,?1,?2,?3,'direct',?4,'2026-04-02',-60,'fictional prior approval','fixture')",
+        rusqlite::params![r.id, sid, key, id],
+    ).unwrap();
+    let change = reconciliation::changes(&app, &r).unwrap();
     assert_eq!(
         change
             .components
@@ -1967,4 +1985,536 @@ fn historical_dismissal_is_distinct_persistent_and_financially_inert() {
     let app = crate::payroll_timesheet_screen::tests::reopen_test_application(_dir.path());
     assert!(reconciliation::plan(&app, &current).unwrap().historical_reviews.is_empty());
     assert_eq!(reconciliation::calculate(&app, &current, &dates, None).unwrap().week_totals_minutes, [0;4]);
+}
+
+#[test]
+fn stage2b2_individual_then_opaque_weekly_approval_keeps_disjoint_evidence() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 60, reason: Some("Fictional opaque weekly amount".into()),
+        },
+        "synthetic",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    let (next, dates) = period(&app, 2, "2026-12-28", 1);
+    direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    direct(&app, "2026-12-16T09:00", "2026-12-16T11:00");
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let plan = reconciliation::plan(&app, &next).unwrap();
+    assert_eq!(plan.historical_reviews.len(), 2);
+    let first = &plan.historical_reviews[0];
+    reconciliation::historical_decision(&app, first, reconciliation::HistoricalDecision::Unpaid).unwrap();
+    let weekly = reconciliation::changes(&app, &old).unwrap();
+    assert_eq!(weekly.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [60]);
+    reconciliation::carry(&app, &old, &weekly.signature, false).unwrap();
+    let hours = reconciliation::calculate(&app, &next, &dates, None).unwrap();
+    assert_eq!(hours.previous_cycle_minutes, 180);
+    assert!(reconciliation::plan(&app, &next).unwrap().historical_reviews.is_empty());
+    assert!(reconciliation::historical_decision(&app, first, reconciliation::HistoricalDecision::Unpaid).is_err());
+    assert!(reconciliation::carry(&app, &old, &weekly.signature, false).is_err());
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_old_unpaid_decision_cannot_pay_a_whole_shift_in_a_mixed_estimate() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    direct(&app, "2026-12-07T09:00", "2026-12-07T15:30");
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 2, adjustment_minutes: 600, reason: Some("estimate".into()),
+        }, "synthetic estimate",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    let (next, dates) = period(&app, 2, "2026-12-28", 1);
+    let id = direct(&app, "2026-12-11T09:00", "2026-12-11T16:00");
+    direct(&app, "2026-12-12T09:00", "2026-12-12T15:00");
+    let db = open(&app).unwrap();
+    let source = load_for_pa(&db, 1).unwrap().into_iter()
+        .find(|entry| entry.source == "direct" && entry.id == id).unwrap();
+    lifecycle::record_decision(&db, old.id, lifecycle::latest(&db, old.id).unwrap(),
+        "unpaid", &source.fingerprint(), &toml::to_string(&source).unwrap()).unwrap();
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    assert_eq!(reconciliation::calculate(&app, &next, &dates, None).unwrap().previous_cycle_minutes, 180);
+    assert!(reconciliation::plan(&app, &next).unwrap().work.is_empty());
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_aggregate_first_archives_eligible_winners_and_later_residual_once() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 60, reason: Some("Fictional opaque amount".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    let db = open(&app).unwrap();
+    let sid = lifecycle::latest(&db, old.id).unwrap().unwrap();
+    db.execute("UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [sid]).unwrap();
+    let winner = direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    let loser = direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    let second = direct(&app, "2026-12-16T09:00", "2026-12-16T11:00");
+    let excluded = direct(&app, "2026-12-17T09:00", "2026-12-17T11:00");
+    db.execute("UPDATE direct_shifts SET deleted_at='2026-12-17T12:00:00',deleted_by='local_employer' WHERE id=?1", [excluded]).unwrap();
+    let all = load_for_pa(&db, 1).unwrap();
+    let group = crate::shift_changes::linked_groups(&db, &all).unwrap().remove(0);
+    assert!(group.candidates.iter().any(|e| e.id == loser));
+    approve_group(&db, &all, &[(group.fingerprint, format!("direct:{winner}"))]).unwrap();
+    let (january, jan) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let stale = reconciliation::plan(&app, &january).unwrap().historical_reviews.remove(0);
+    let weekly = reconciliation::changes(&app, &old).unwrap();
+    assert_eq!(weekly.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [180]);
+    reconciliation::carry(&app, &old, &weekly.signature, false).unwrap();
+    assert!(reconciliation::historical_decision(&app, &stale, reconciliation::HistoricalDecision::Unpaid).is_err());
+    assert!(reconciliation::carry(&app, &old, &weekly.signature, false).is_err());
+    let members = db.prepare("SELECT source_id FROM payroll_correction_evidence ORDER BY source_id").unwrap()
+        .query_map([], |row| row.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(members, [winner, second]);
+    assert!(reconciliation::plan(&app, &january).unwrap().historical_reviews.is_empty());
+
+    submit(&app, &january, &jan);
+    let jan_submission = lifecycle::latest(&db, january.id).unwrap().unwrap();
+    assert_eq!(lifecycle::weeks(&db, jan_submission).unwrap()[0].worked_hours, 3.0);
+    let (february, feb) = period(&app, 3, "2027-01-25", 1);
+    let folder = crate::paths::expand_path(&app.context.config.folders.csv_import);
+    std::fs::create_dir_all(&folder).unwrap();
+    let csv = b"fictional export
+PA,Start,End,Break,Worked
+Example PA,18 December 2026 at 09:00,18 December 2026 at 10:00,0h 00m,1h 00m
+";
+    for (name, inserted) in [("later.csv", 1), ("later-copy.csv", 0)] {
+        std::fs::write(folder.join(name), csv).unwrap();
+        let result = app.create_import_service().run().unwrap();
+        assert!(!result.has_failures());
+        assert_eq!(result.rows_imported, inserted);
+    }
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 26)));
+    let mut plan = reconciliation::plan(&app, &february).unwrap();
+    assert_eq!(plan.historical_reviews.len(), 1);
+    let review = plan.historical_reviews.remove(0);
+    reconciliation::historical_decision(&app, &review, reconciliation::HistoricalDecision::Unpaid).unwrap();
+    assert_eq!(reconciliation::calculate(&app, &february, &feb, None).unwrap().previous_cycle_minutes, 60);
+    assert!(reconciliation::historical_decision(&app, &review, reconciliation::HistoricalDecision::Unpaid).is_err());
+    assert_eq!(lifecycle::weeks(&db, sid).unwrap()[2].worked_hours, 1.0);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_individual_approval_caps_at_weekly_residual() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 180, reason: Some("Fictional opaque amount".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    direct(&app, "2026-12-16T09:00", "2026-12-16T11:00");
+    let (next, dates) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let plan = reconciliation::plan(&app, &next).unwrap();
+    assert_eq!(plan.historical_reviews.len(), 2);
+    let aggregate = reconciliation::changes(&app, &old).unwrap();
+    reconciliation::historical_decision(
+        &app, &plan.historical_reviews[0], reconciliation::HistoricalDecision::Unpaid,
+    ).unwrap();
+    assert!(reconciliation::carry(&app, &old, &aggregate.signature, false).is_err());
+    assert!(reconciliation::historical_decision(
+        &app, &plan.historical_reviews[1], reconciliation::HistoricalDecision::Unpaid,
+    ).is_err());
+    assert_eq!(reconciliation::calculate(&app, &next, &dates, None).unwrap().previous_cycle_minutes, 60);
+    assert!(reconciliation::plan(&app, &next).unwrap().historical_reviews.is_empty());
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_dismissal_holds_only_the_affected_week_without_assuming_payment() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    for week_number in [3, 4] {
+        app.payroll_worked_item_repository.set_manual_adjustment(
+            old.id,
+            &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+                week_number, adjustment_minutes: 60, reason: Some("Fictional opaque amount".into()),
+            }, "synthetic",
+        ).unwrap();
+    }
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    let dismissed = direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    let peer = direct(&app, "2026-12-16T09:00", "2026-12-16T11:00");
+    direct(&app, "2026-12-22T09:00", "2026-12-22T11:00");
+    let (next, dates) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let plan = reconciliation::plan(&app, &next).unwrap();
+    let stale_week = reconciliation::changes(&app, &old).unwrap();
+    let review = plan.historical_reviews.iter().find(|r| r.evidence.id == dismissed).unwrap();
+    reconciliation::historical_decision(&app, review, reconciliation::HistoricalDecision::Dismiss).unwrap();
+    let other = plan.historical_reviews.iter().find(|r| r.evidence.id == peer).unwrap();
+    assert!(reconciliation::historical_decision(&app, other, reconciliation::HistoricalDecision::Unpaid).is_err());
+    assert!(reconciliation::carry(&app, &old, &stale_week.signature, false).is_err());
+    let weekly = reconciliation::changes(&app, &old).unwrap();
+    assert_eq!(weekly.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [60]);
+    reconciliation::carry(&app, &old, &weekly.signature, false).unwrap();
+    assert_eq!(reconciliation::calculate(&app, &next, &dates, None).unwrap().previous_cycle_minutes, 60);
+    let refreshed = reconciliation::plan(&app, &next).unwrap();
+    assert!(refreshed.notices.iter().any(|notice| notice.contains("no verified weekly allocation")));
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_legacy_broad_membership_is_a_hold_not_proof_of_payment() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 60, reason: Some("Fictional opaque amount".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    let (next, _) = period(&app, 2, "2026-12-28", 1);
+    let first = direct(&app, "2026-12-15T09:00", "2026-12-15T11:00");
+    let second = direct(&app, "2026-12-16T09:00", "2026-12-16T11:00");
+    let db = open(&app).unwrap();
+    let sid = lifecycle::latest(&db, old.id).unwrap().unwrap();
+    db.execute("INSERT INTO payroll_corrections
+        (personal_assistant_id,origin_payroll_timesheet_id,submission_id,evidence_key,minutes,reason,created_at)
+        VALUES (1,?1,?2,?3,60,'fictional old aggregate','fictional')",
+        rusqlite::params![old.id, sid, format!("submission:{sid}:aggregate:3|old|0")]).unwrap();
+    let correction = db.last_insert_rowid();
+    // A legacy approval excluded the unpaid shift from its arithmetic but
+    // included it in the broad archive. It is unsafe to infer coverage.
+    for evidence in load_for_pa(&db, 1).unwrap().into_iter().filter(|e| [first, second].contains(&e.id)) {
+        if evidence.id == first {
+            lifecycle::record_decision(&db, old.id, Some(sid), "unpaid",
+                &evidence.fingerprint(), &toml::to_string(&evidence).unwrap()).unwrap();
+        }
+        db.execute("INSERT INTO payroll_correction_evidence VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![correction, evidence.source, evidence.id, evidence.fingerprint(),
+                toml::to_string(&evidence).unwrap()]).unwrap();
+    }
+    let new = direct(&app, "2026-12-18T09:00", "2026-12-18T10:00");
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let plan = reconciliation::plan(&app, &next).unwrap();
+    assert!(plan.notices.iter().any(|notice| notice.contains("does not establish which shifts")));
+    assert!(plan.work.iter().all(|work| work.id != first));
+    assert_eq!(plan.historical_reviews.iter().map(|row| row.evidence.id).collect::<Vec<_>>(), [new]);
+    assert_eq!(reconciliation::changes(&app, &old).unwrap().components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [60]);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b2_residual_after_deduction_is_visible_below_the_original_total() {
+    let (_dir, app) = setup();
+    let (old, weeks) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        old.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 180, reason: Some("Fictional opaque amount".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &old, &weeks);
+    settle(&app, &old);
+    direct(&app, "2026-12-15T09:00", "2026-12-15T10:00");
+    let (january, jan) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 5)));
+    let change = reconciliation::changes(&app, &old).unwrap();
+    assert_eq!(change.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [-120]);
+    assert!(reconciliation::carry(&app, &old, &change.signature, false).is_err());
+    reconciliation::carry(&app, &old, &change.signature, true).unwrap();
+    submit(&app, &january, &jan);
+    let new = direct(&app, "2026-12-16T09:00", "2026-12-16T10:00");
+    let (february, feb) = period(&app, 3, "2027-01-25", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 26)));
+    let plan = reconciliation::plan(&app, &february).unwrap();
+    assert_eq!(plan.historical_reviews.iter().map(|r| r.evidence.id).collect::<Vec<_>>(), [new]);
+    reconciliation::historical_decision(
+        &app, &plan.historical_reviews[0], reconciliation::HistoricalDecision::Unpaid,
+    ).unwrap();
+    assert_eq!(reconciliation::calculate(&app, &february, &feb, None).unwrap().previous_cycle_minutes, 60);
+    assert!(reconciliation::plan(&app, &february).unwrap().historical_reviews.is_empty());
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b3_generated_candidate_rejects_changed_correction_allocation() {
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    let (january, weeks) = period(&app, 2, "2026-12-28", 1);
+    let db = open(&app).unwrap();
+    db.execute(
+        "INSERT INTO payroll_corrections(id,personal_assistant_id,origin_payroll_timesheet_id,
+         evidence_key,minutes,reason,created_at) VALUES(1,1,?1,'synthetic',180,'test','test')",
+        [december.id],
+    ).unwrap();
+    candidate(&app, &january, &weeks);
+    lifecycle::verify_candidate_evidence(&db, january.id).unwrap();
+    let reserved = db.execute(
+        "INSERT OR REPLACE INTO payroll_correction_applications VALUES(?1,1,60)",
+        [january.id],
+    ).unwrap();
+    assert_eq!(reserved, 1);
+    assert!(lifecycle::verify_candidate_evidence(&db, january.id).is_err());
+}
+
+#[test]
+fn stage2b3_generated_candidate_tracks_historical_review_for_its_pa() {
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    let (other, _) = period(&app, 1, "2026-11-30", 2);
+    let (january, weeks) = period(&app, 2, "2026-12-28", 1);
+    let db = open(&app).unwrap();
+    candidate(&app, &january, &weeks);
+    lifecycle::record_decision(&db, other.id, None, "complete_actuals", "other", "synthetic").unwrap();
+    lifecycle::verify_candidate_evidence(&db, january.id).unwrap();
+    lifecycle::record_decision(&db, december.id, None, "complete_actuals", "changed", "synthetic").unwrap();
+    assert!(lifecycle::verify_candidate_evidence(&db, january.id).is_err());
+}
+
+#[test]
+fn stage2b3_replacement_cannot_silently_release_an_accepted_application() {
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    let (january, weeks) = period(&app, 2, "2026-12-28", 1);
+    let db = open(&app).unwrap();
+    candidate(&app, &january, &weeks);
+    db.execute(
+        "INSERT INTO payroll_corrections(id,personal_assistant_id,origin_payroll_timesheet_id,
+         evidence_key,minutes,reason,created_at) VALUES(1,1,?1,'synthetic',180,'test','test')",
+        [december.id],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO payroll_submissions(payroll_timesheet_id,submitted_at,pdf_path,pdf_sha256)
+         VALUES(?1,'2027-01-24','synthetic','synthetic')",
+        [january.id],
+    ).unwrap();
+    db.execute("INSERT INTO payroll_submission_corrections VALUES(?1,1,180)",
+               [db.last_insert_rowid()]).unwrap();
+    assert_eq!(lifecycle::submitted_correction_minutes(&db, 1, None).unwrap(), 180);
+    assert!(lifecycle::verify_candidate_evidence(&db, january.id)
+        .unwrap_err().to_string().contains("Accepted correction allocations"));
+}
+
+#[test]
+fn stage2b3_reopened_drafts_and_repeated_imports_preserve_a_later_signed_residual() {
+    let (_dir, app) = setup();
+    let (december, dec) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        december.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 600, reason: Some("Synthetic estimate".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &december, &dec);
+    settle(&app, &december);
+    let db = open(&app).unwrap();
+    let original = lifecycle::latest(&db, december.id).unwrap().unwrap();
+    db.execute("UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [original]).unwrap();
+    let input = crate::paths::expand_path(&app.context.config.folders.csv_import);
+    std::fs::create_dir_all(&input).unwrap();
+    let import = |name: &str, end: &str, hours: i64| {
+        std::fs::write(input.join(name), format!(
+            "fictional export\nPA,Start,End,Break,Worked\nExample PA,15 December 2026 at 07:00,15 December 2026 at {end},0h 00m,{hours}h 00m\n"
+        )).unwrap();
+        app.create_import_service().run().unwrap().rows_imported
+    };
+    assert_eq!(import("original.csv", "20:00", 13), 1);
+    let (january, jan) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 24)));
+    for _ in 0..2 {
+        assert_eq!(reconciliation::calculate(&app, &january, &jan, None).unwrap().previous_cycle_minutes, 180);
+        candidate(&app, &january, &jan);
+        let reopened = open(&app).unwrap();
+        assert!(lifecycle::latest(&reopened, january.id).unwrap().is_none());
+        assert_eq!(reconciliation::outstanding(&app, &january).unwrap()[0].minutes, 180);
+    }
+    submit(&app, &january, &jan);
+    let accepted = lifecycle::latest(&db, january.id).unwrap().unwrap();
+    assert_eq!(lifecycle::weeks(&db, accepted).unwrap()[0].worked_hours, 3.0);
+    let correction = db.query_row(
+        "SELECT correction_id FROM payroll_submission_corrections WHERE submission_id=?1",
+        [accepted], |row| row.get::<_, i64>(0),
+    ).unwrap();
+    save_amendment(&app, &january, 4.0);
+    candidate(&app, &january, &jan);
+    assert_eq!(lifecycle::latest(&db, january.id).unwrap(), Some(accepted));
+    assert_eq!(lifecycle::submitted_correction_minutes(&db, correction, None).unwrap(), 180);
+    submit(&app, &january, &jan);
+    let amended = lifecycle::latest(&db, january.id).unwrap().unwrap();
+    assert_ne!(accepted, amended);
+    assert_eq!(lifecycle::weeks(&db, amended).unwrap()[0].worked_hours, 4.0);
+    assert_eq!(lifecycle::submitted_correction_minutes(&db, correction, None).unwrap(), 180);
+    assert_eq!(import("identical.csv", "20:00", 13), 0);
+    let (february, feb) = period(&app, 3, "2027-01-25", 1);
+    let (other, other_weeks) = period(&app, 3, "2027-01-25", 2);
+    assert_eq!(reconciliation::calculate(&app, &february, &feb, None).unwrap().previous_cycle_minutes, 0);
+    assert_eq!(import("corrected.csv", "19:00", 12), 1);
+    let all = load_for_pa(&db, 1).unwrap();
+    let group = crate::shift_changes::linked_groups(&db, &all).unwrap().remove(0);
+    let corrected = group.candidates.iter().find(|e| e.minutes == 720).unwrap();
+    approve_group(&db, &all, &[(group.fingerprint, corrected.key())]).unwrap();
+    let change = reconciliation::changes(&app, &december).unwrap();
+    assert_eq!(change.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [-60]);
+    assert!(reconciliation::carry(&app, &december, &change.signature, false).is_err());
+    reconciliation::carry(&app, &december, &change.signature, true).unwrap();
+    assert!(reconciliation::carry(&app, &december, &change.signature, true).is_err());
+    assert_eq!(reconciliation::calculate(&app, &february, &feb, None).unwrap().previous_cycle_minutes, -60);
+    assert_eq!(reconciliation::calculate(&app, &other, &other_weeks, None).unwrap().previous_cycle_minutes, 0);
+    assert_eq!(lifecycle::weeks(&db, original).unwrap()[2].worked_hours, 10.0);
+    assert_eq!(lifecycle::weeks(&db, accepted).unwrap()[0].worked_hours, 3.0);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
+}
+
+#[test]
+fn stage2b3_interrupted_carry_attempt_blocks_competing_same_pa_first_send() {
+    use crate::timesheet_delivery as delivery;
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    let (jan, jan_weeks) = period(&app, 2, "2026-12-28", 1);
+    let (feb, feb_weeks) = period(&app, 3, "2027-01-25", 1);
+    let (other, other_weeks) = period(&app, 3, "2027-01-25", 2);
+    let db = open(&app).unwrap();
+    db.execute(
+        "INSERT INTO payroll_corrections(id,personal_assistant_id,origin_payroll_timesheet_id,
+         evidence_key,work_date,minutes,reason,created_at) VALUES(1,1,?1,'synthetic','2026-12-15',180,'test','test')",
+        [december.id],
+    ).unwrap();
+    candidate(&app, &jan, &jan_weeks);
+    let intent = delivery::capture(&db, jan.id).unwrap();
+    let pdf = delivery::bytes(&db, &intent).unwrap();
+    let delivery::Claim::Claimed(attempt) = delivery::claim(&db, &intent, "mock", "mock-jan", &pdf).unwrap() else { panic!("expected claim") };
+    assert_eq!(lifecycle::submitted_correction_minutes(&db, 1, None).unwrap(), 0);
+    drop(db);
+    let mut reopened = open(&app).unwrap();
+    assert!(delivery::capture(&reopened, jan.id).is_err());
+    candidate(&app, &feb, &feb_weeks);
+    let later = delivery::capture(&reopened, feb.id).unwrap();
+    let later_pdf = delivery::bytes(&reopened, &later).unwrap();
+    assert!(delivery::claim(&reopened, &later, "mock", "mock-feb", &later_pdf).is_err());
+    candidate(&app, &other, &other_weeks);
+    let independent = delivery::capture(&reopened, other.id).unwrap();
+    let independent_pdf = delivery::bytes(&reopened, &independent).unwrap();
+    assert!(delivery::execute(&reopened, &independent, "mock", "mock-other", &independent_pdf, |_| Ok(()), || Ok(())).unwrap());
+    delivery::review(&mut reopened, attempt, "confirmed_not_sent", "Mock operator verified non-delivery").unwrap();
+    assert!(lifecycle::verify_candidate_evidence(&reopened, feb.id).is_err());
+    candidate(&app, &jan, &jan_weeks);
+    let retry = delivery::capture(&reopened, jan.id).unwrap();
+    assert!(delivery::execute(&reopened, &retry, "mock", "mock-retry", &pdf, |_| Ok(()), || Ok(())).unwrap());
+    assert_eq!(lifecycle::submitted_correction_minutes(&reopened, 1, None).unwrap(), 180);
+    assert!(!delivery::execute(&reopened, &retry, "mock", "mock-retry", &pdf, |_| Ok(()), || panic!("retry called transport")).unwrap());
+}
+
+#[test]
+fn stage2b3_mock_acceptance_with_local_failure_rolls_back_and_recovers_once() {
+    use crate::timesheet_delivery as delivery;
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    let (jan, weeks) = period(&app, 2, "2026-12-28", 1);
+    let db = open(&app).unwrap();
+    db.execute(
+        "INSERT INTO payroll_corrections(id,personal_assistant_id,origin_payroll_timesheet_id,
+         evidence_key,work_date,minutes,reason,created_at) VALUES(1,1,?1,'synthetic','2026-12-15',180,'test','test')",
+        [december.id],
+    ).unwrap();
+    candidate(&app, &jan, &weeks);
+    let intent = delivery::capture(&db, jan.id).unwrap();
+    let pdf = delivery::bytes(&db, &intent).unwrap();
+    db.execute_batch("CREATE TRIGGER synthetic_failure BEFORE INSERT ON payroll_submission_corrections
+                      BEGIN SELECT RAISE(ABORT,'synthetic finalisation failure'); END").unwrap();
+    let sent = delivery::execute(&db, &intent, "mock", "mock-accepted", &pdf, |_| Ok(()), || Ok(()));
+    assert!(sent.unwrap_err().to_string().contains("SMTP reported acceptance"));
+    assert!(lifecycle::latest(&db, jan.id).unwrap().is_none());
+    assert_eq!(lifecycle::submitted_correction_minutes(&db, 1, None).unwrap(), 0);
+    assert!(delivery::blocked(&db, jan.id).unwrap());
+    db.execute_batch("DROP TRIGGER synthetic_failure").unwrap();
+    drop(db);
+    let mut reopened = open(&app).unwrap();
+    assert!(delivery::execute(&reopened, &intent, "mock", "mock-accepted", &pdf, |_| Ok(()), || panic!("duplicate delivery")).is_err());
+    let attempt = reopened.query_row("SELECT id FROM timesheet_delivery_attempts WHERE intent_id=?1",
+                                     [&intent.intent_id], |row| row.get(0)).unwrap();
+    delivery::review(&mut reopened, attempt, "accepted", "Mock operator verified acceptance").unwrap();
+    assert_eq!(lifecycle::submitted_correction_minutes(&reopened, 1, None).unwrap(), 180);
+    assert!(delivery::review(&mut reopened, attempt, "accepted", "Mock replay").is_err());
+    assert!(!delivery::execute(&reopened, &intent, "mock", "mock-accepted", &pdf, |_| Ok(()), || panic!("duplicate delivery")).unwrap());
+}
+
+#[test]
+fn stage2b3_individual_review_cannot_change_accounting_during_publication_or_send() {
+    let (_dir, app) = setup();
+    let (december, _) = period(&app, 1, "2026-11-30", 1);
+    settle(&app, &december);
+    direct(&app, "2026-12-15T09:00", "2026-12-15T10:00");
+    let (january, _) = period(&app, 2, "2026-12-28", 1);
+    let plan = reconciliation::plan(&app, &january).unwrap();
+    let review = &plan.historical_reviews[0];
+    let db = open(&app).unwrap();
+    let guard = crate::timesheet_delivery::production_lock(&db).unwrap();
+    assert!(reconciliation::historical_decision(&app, review, reconciliation::HistoricalDecision::Unpaid).is_err());
+    drop(guard);
+    reconciliation::historical_decision(&app, review, reconciliation::HistoricalDecision::Unpaid).unwrap();
+}
+
+#[test]
+fn january_changed_actuals_hold_an_unaccepted_allocation() {
+    let (_dir, app) = setup();
+    let (december, dec) = period(&app, 1, "2026-11-30", 1);
+    app.payroll_worked_item_repository.set_manual_adjustment(
+        december.id,
+        &crate::payroll_worked_item_repository::ManualHoursAdjustment {
+            week_number: 3, adjustment_minutes: 600, reason: Some("Synthetic estimate".into()),
+        }, "synthetic",
+    ).unwrap();
+    submit(&app, &december, &dec);
+    settle(&app, &december);
+    let db = open(&app).unwrap();
+    let original = lifecycle::latest(&db, december.id).unwrap().unwrap();
+    db.execute("UPDATE payroll_submissions SET submitted_at='2026-12-10T12:00:00Z' WHERE id=?1", [original]).unwrap();
+    let input = crate::paths::expand_path(&app.context.config.folders.csv_import);
+    std::fs::create_dir_all(&input).unwrap();
+    let import = |name: &str, end: &str, hours: i64| {
+        std::fs::write(input.join(name), format!(
+            "fictional export\nPA,Start,End,Break,Worked\nExample PA,15 December 2026 at 07:00,15 December 2026 at {end},0h 00m,{hours}h 00m\n"
+        )).unwrap();
+        app.create_import_service().run().unwrap().rows_imported
+    };
+    assert_eq!(import("original.csv", "20:00", 13), 1);
+    let (january, jan) = period(&app, 2, "2026-12-28", 1);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(NaiveDate::from_ymd_opt(2027, 1, 24)));
+    assert_eq!(reconciliation::calculate(&app, &january, &jan, None).unwrap().previous_cycle_minutes, 180);
+    candidate(&app, &january, &jan);
+    assert_eq!(import("corrected.csv", "19:00", 12), 1);
+    let all = load_for_pa(&db, 1).unwrap();
+    let group = crate::shift_changes::linked_groups(&db, &all).unwrap().remove(0);
+    let corrected = group.candidates.iter().find(|e| e.minutes == 720).unwrap();
+    approve_group(&db, &all, &[(group.fingerprint, corrected.key())]).unwrap();
+    let change = reconciliation::changes(&app, &december).unwrap();
+    assert_eq!(change.components.iter().map(|c| c.minutes).collect::<Vec<_>>(), [-60]);
+    assert!(lifecycle::verify_candidate_evidence(&db, january.id).is_err());
+    assert!(reconciliation::verify_receiving_allocations(&app, &db, &january).is_err());
+    let draft = reconciliation::calculate(&app, &january, &jan, None).unwrap();
+    assert_eq!(draft.previous_cycle_minutes, 0, "Stale credit remained payable after confirmed source choice");
+    assert!(reconciliation::carry(&app, &december, &change.signature, false).is_err());
+    reconciliation::carry(&app, &december, &change.signature, true).unwrap();
+    assert_eq!(reconciliation::calculate(&app, &january, &jan, None).unwrap().previous_cycle_minutes, 120);
+    submit(&app, &january, &jan);
+    let accepted = lifecycle::latest(&db, january.id).unwrap().unwrap();
+    assert_eq!(lifecycle::weeks(&db, accepted).unwrap()[0].worked_hours, 2.0);
+    assert_eq!(lifecycle::weeks(&db, original).unwrap()[2].worked_hours, 10.0);
+    reconciliation::TEST_TODAY.with(|clock| clock.set(None));
 }
