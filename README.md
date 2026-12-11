@@ -5,17 +5,15 @@ Direct Payment Timesheets is a local desktop application for managing UK Direct 
 ## Source and release status
 
 - **Current source: v1.0.8, SQLite schema 42.** Automated acceptance on Debian amd64 included the complete synthetic four-PA January payroll workflow and mocked email acceptance. See the [changelog](CHANGELOG.md).
-- **Latest official downloadable release: v1.0.7.** The installation packages and download badges below are for this release.
-
-The v1.0.8 release candidates have been built and verified. Official publication is pending.
+- **Latest official downloadable release: v1.0.8.** The installation packages and download badges below are for this release.
 
 > **Upgrading an older Linux or macOS installation to v1.0.8?** Older profiles can fail startup at Application folders, Database validation, or Configuration because their permissions allow group or other access. Before first launch, make a verified backup and follow the [v1.0.8 upgrade permissions guide](docs/V1.0.8-UPGRADE-PERMISSIONS.md). The guide covers Debian packages, AppImages and Mac apps.
 
 ## Downloads and installation instructions
 
-**Release: v1.0.7 · Linux, Windows and macOS · SQLite schema 42**
+**Release: v1.0.8 · Linux, Windows and macOS · SQLite schema 42**
 
-The links below download directly from the project's official GitHub v1.0.7 release.
+The links below download directly from the project's official GitHub v1.0.8 release.
 
 **Already installed? Start with the [First-Time Setup Guide](docs/FIRST-TIME-SETUP.md)** — employer and PA details, email, the provider's payroll schedule, hours and your first PDF timesheet.
 
@@ -23,36 +21,38 @@ Choose your computer and installed operating system below. On Linux, choose eith
 
 **Windows 10 and later — Intel/AMD 64-bit (x86-64)**
 
-[![Windows installer](https://img.shields.io/badge/Windows%20installer-v1.0.7-blue?logo=windows11&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-windows-x86_64-setup.exe)<br>
+[![Windows installer](https://img.shields.io/badge/Windows%20installer-v1.0.8-blue?logo=windows11&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-windows-x86_64-setup.exe)<br>
 
 **Windows 10 and 11 — ARM64 (native application)**
 
-[![Windows ARM64 installer](https://img.shields.io/badge/Windows%20ARM64%20installer-v1.0.7-blue?logo=windows11&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-windows-arm64-setup.exe)<br>
+[![Windows ARM64 installer](https://img.shields.io/badge/Windows%20ARM64%20installer-v1.0.8-blue?logo=windows11&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-windows-arm64-setup.exe)<br>
 
 **Linux — Intel/AMD 64-bit (x86-64 / amd64)**
 
-[![Linux .deb](https://img.shields.io/badge/Linux%20.deb-v1.0.7-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/direct-payment-timesheets_1.0.7_amd64.deb)<br>
-[![Linux AppImage](https://img.shields.io/badge/Linux%20AppImage-v1.0.7-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-linux-x86_64.AppImage)<br>
+[![Linux .deb](https://img.shields.io/badge/Linux%20.deb-v1.0.8-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/direct-payment-timesheets_1.0.8_amd64.deb)<br>
+[![Linux AppImage](https://img.shields.io/badge/Linux%20AppImage-v1.0.8-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-linux-x86_64.AppImage)<br>
 
 **Raspberry Pi / Linux — ARM32 (armhf, ARMv7)**
 
-[![ARM32 .deb](https://img.shields.io/badge/ARM32%20.deb-v1.0.7-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/direct-payment-timesheets_1.0.7_armhf.deb)<br>
-[![ARM32 AppImage](https://img.shields.io/badge/ARM32%20AppImage-v1.0.7-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-linux-armhf.AppImage)<br>
+[![ARM32 .deb](https://img.shields.io/badge/ARM32%20.deb-v1.0.8-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/direct-payment-timesheets_1.0.8_armhf.deb)<br>
+[![ARM32 AppImage](https://img.shields.io/badge/ARM32%20AppImage-v1.0.8-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-linux-armhf.AppImage)<br>
 
 **Raspberry Pi / Linux — ARM64 (arm64 / aarch64)**
 
-[![ARM64 .deb](https://img.shields.io/badge/ARM64%20.deb-v1.0.7-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/direct-payment-timesheets_1.0.7_arm64.deb)<br>
-[![ARM64 AppImage](https://img.shields.io/badge/ARM64%20AppImage-v1.0.7-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-linux-aarch64.AppImage)<br>
+[![ARM64 .deb](https://img.shields.io/badge/ARM64%20.deb-v1.0.8-blue?logo=debian&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/direct-payment-timesheets_1.0.8_arm64.deb)<br>
+[![ARM64 AppImage](https://img.shields.io/badge/ARM64%20AppImage-v1.0.8-green?logo=linux&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-linux-aarch64.AppImage)<br>
 
 **macOS — Apple Silicon (ARM64)**
 
-[![Apple Silicon DMG](https://img.shields.io/badge/Apple%20Silicon%20DMG-v1.0.7-blue?logo=apple&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-macos-arm64.dmg)<br>
+[![Apple Silicon DMG](https://img.shields.io/badge/Apple%20Silicon%20DMG-v1.0.8-blue?logo=apple&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-macos-arm64.dmg)<br>
 
 **macOS — Intel (x86-64)**
 
-[![Intel DMG](https://img.shields.io/badge/Intel%20DMG-v1.0.7-blue?logo=apple&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/DirectPaymentTimesheets-1.0.7-macos-x86_64.dmg)<br>
+[![Intel DMG](https://img.shields.io/badge/Intel%20DMG-v1.0.8-blue?logo=apple&logoColor=white)](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-macos-x86_64.dmg)<br>
 
-[Installation instructions](#install-build-and-run) · [v1.0.7 release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7) · [SHA256SUMS](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.7/SHA256SUMS) · [All releases](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/)
+[Installation instructions](#install-build-and-run) · [v1.0.8 release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.8) · [SHA256SUMS](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/SHA256SUMS) · [All releases](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/)
+
+[Corresponding source](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-corresponding-source.tar.gz) · [Native-library source annex](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/DirectPaymentTimesheets-1.0.8-native-source-annex.tar.gz) · [Source checksums](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/download/v1.0.8/SOURCE-SHA256SUMS)
 
 ### Choosing a Linux or Raspberry Pi architecture
 
@@ -70,11 +70,11 @@ Choose `armhf` for an `armhf` result, `arm64`/`aarch64` for `arm64`, or `amd64`/
 
 Before upgrading an existing installation, close every running copy, keep a database/configuration recovery copy and separately protect external payroll documents, signatures and other business files. Download packages only from this project's official GitHub release.
 
-When upgrading from v1.0.6 to the downloadable v1.0.7 release, first launch automatically creates and verifies a pre-upgrade database backup, including committed WAL data, before migrating schema **41 to 42**. Configuration is included when present; OS credential-store secrets and external business files are not copied. Backup failure blocks the upgrade. Migration is one-way: **never run v1.0.6 against the upgraded database**. Check version 1.0.7/schema 42, settings and email access after startup. See the [First-Time Setup Guide](docs/FIRST-TIME-SETUP.md#2-first-launch-or-upgrade-from-v106) for the upgrade and recovery procedure.
+When upgrading a database from an older schema, first launch creates and verifies a pre-upgrade backup, including committed WAL data, before migration. Configuration is included when present. Protect external business files separately and retain access to your OS credential store. Backup failure blocks the upgrade. Use an older executable only with a compatible restored copy. After startup, check version 1.0.8/schema 42, settings and email access. See the [setup guide](docs/FIRST-TIME-SETUP.md#2-first-launch-or-upgrade-from-v106) and the [upgrade permissions guide](docs/V1.0.8-UPGRADE-PERMISSIONS.md).
 
 ### Linux
 
-The packages use a **Debian 12 / Bookworm baseline** (glibc 2.36), for compatible desktop Linux systems of the matching architecture. Older distributions are not supported merely by choosing AppImage. Compatible Ubuntu/Mint and Raspberry Pi OS installations need the corresponding system libraries and a working graphical desktop; this is not a headless application. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7) for platform compatibility and known limitations.
+The packages use a **Debian 12 / Bookworm baseline** (glibc 2.36), for compatible desktop Linux systems of the matching architecture. Older distributions are not supported merely by choosing AppImage. Compatible Ubuntu/Mint and Raspberry Pi OS installations need the corresponding system libraries and a working graphical desktop; this is not a headless application. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.8) for platform compatibility and known limitations.
 
 #### Debian / Ubuntu / Raspberry Pi OS `.deb`
 
@@ -82,11 +82,11 @@ Download the matching `.deb`. Open Terminal in the folder containing the downloa
 
 ```bash
 # Intel/AMD 64-bit PC:
-sudo apt-get install ./direct-payment-timesheets_1.0.7_amd64.deb
+sudo apt-get install ./direct-payment-timesheets_1.0.8_amd64.deb
 # ARM32 / 32-bit Raspberry Pi OS:
-sudo apt-get install ./direct-payment-timesheets_1.0.7_armhf.deb
+sudo apt-get install ./direct-payment-timesheets_1.0.8_armhf.deb
 # ARM64 / 64-bit Raspberry Pi OS:
-sudo apt-get install ./direct-payment-timesheets_1.0.7_arm64.deb
+sudo apt-get install ./direct-payment-timesheets_1.0.8_arm64.deb
 ```
 
 Run **only the command matching your download**. `apt-get` installs the declared dependencies. Then open **Direct Payments Timesheets** from the desktop application menu, or run `direct-payment-timesheets` in Terminal.
@@ -97,14 +97,14 @@ Download the matching AppImage and keep it somewhere convenient in your home fol
 
 ```bash
 # Intel/AMD 64-bit PC:
-chmod +x DirectPaymentTimesheets-1.0.7-linux-x86_64.AppImage
-./DirectPaymentTimesheets-1.0.7-linux-x86_64.AppImage
+chmod +x DirectPaymentTimesheets-1.0.8-linux-x86_64.AppImage
+./DirectPaymentTimesheets-1.0.8-linux-x86_64.AppImage
 # ARM32:
-chmod +x DirectPaymentTimesheets-1.0.7-linux-armhf.AppImage
-./DirectPaymentTimesheets-1.0.7-linux-armhf.AppImage
+chmod +x DirectPaymentTimesheets-1.0.8-linux-armhf.AppImage
+./DirectPaymentTimesheets-1.0.8-linux-armhf.AppImage
 # ARM64:
-chmod +x DirectPaymentTimesheets-1.0.7-linux-aarch64.AppImage
-./DirectPaymentTimesheets-1.0.7-linux-aarch64.AppImage
+chmod +x DirectPaymentTimesheets-1.0.8-linux-aarch64.AppImage
+./DirectPaymentTimesheets-1.0.8-linux-aarch64.AppImage
 ```
 
 No administrator installation is required. AppImage still relies on compatible host graphics/desktop services. If it reports a missing FUSE facility, follow your distribution's AppImage/FUSE guidance; do not run the application with `sudo`. Packaged ARM Linux builds default to software Mesa rendering automatically; no manual launcher edit is needed.
@@ -113,9 +113,9 @@ No administrator installation is required. AppImage still relies on compatible h
 
 Choose by **Settings > System > About > System type**: Intel/AMD 64-bit uses the
 `windows-x86_64` installer; an ARM-based Windows 10/11 PC uses the
-`windows-arm64` installer. Neither is for 32-bit Windows. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7) for compatibility and known limitations.
+`windows-arm64` installer. Neither is for 32-bit Windows. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.8) for compatibility and known limitations.
 
-1. Download `DirectPaymentTimesheets-1.0.7-windows-x86_64-setup.exe` for Intel/AMD or `DirectPaymentTimesheets-1.0.7-windows-arm64-setup.exe` for ARM64 from the official release above.
+1. Download `DirectPaymentTimesheets-1.0.8-windows-x86_64-setup.exe` for Intel/AMD or `DirectPaymentTimesheets-1.0.8-windows-arm64-setup.exe` for ARM64 from the official release above.
 2. Open the downloaded file. The installer is unsigned. If SmartScreen displays **Windows protected your PC**, use **More info**, check that the filename matches your official download, then choose **Run anyway** only if you trust that download.
 3. Follow the installer prompts. Installation is per-user and does not require administrator access.
 4. Launch **Direct Payments Timesheets** from the Start menu.
@@ -124,17 +124,17 @@ Both Windows architectures use the same per-user application folder and uninstal
 
 ### macOS
 
-The v1.0.7 macOS packages require **macOS 11.4 Big Sur or later for Intel (x86_64)** and **macOS 12.0 Monterey or later for Apple Silicon (arm64)**. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7) for compatibility and known limitations. These are independently distributed builds, not Mac App Store applications.
+The v1.0.8 macOS packages target **macOS 11.4 Big Sur or later for Intel (x86_64)** and **macOS 12.0 Monterey or later for Apple Silicon (arm64)**. Native first-launch testing at those minimums remains outstanding. See the [release notes](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.8) for compatibility and known limitations. These are independently distributed builds, not Mac App Store applications.
 
 #### Choose the correct DMG
 
 1. Click the **Apple menu → About This Mac**.
-2. If it lists **Chip: Apple M1, M2, M3, M4** or another Apple M-series chip, choose `DirectPaymentTimesheets-1.0.7-macos-arm64.dmg`.
-3. If it lists an **Intel processor**, choose `DirectPaymentTimesheets-1.0.7-macos-x86_64.dmg`.
+2. If it lists **Chip: Apple M1, M2, M3, M4** or another Apple M-series chip, choose `DirectPaymentTimesheets-1.0.8-macos-arm64.dmg`.
+3. If it lists an **Intel processor**, choose `DirectPaymentTimesheets-1.0.8-macos-x86_64.dmg`.
 
 #### Copy the application into Applications
 
-1. Download the matching DMG from the project's official v1.0.7 release page.
+1. Download the matching DMG from the project's official v1.0.8 release page.
 2. Open **Finder → Downloads**, then double-click the downloaded `.dmg`. This opens a temporary disk containing the application and an **Applications** shortcut.
 3. Drag **Direct Payments Timesheets.app** onto the **Applications** shortcut. Finder may hide the `.app` extension. The spaces in the application name are intentional.
 4. Wait for copying to finish. If replacing an older copy, quit the old application first and confirm replacement only for the intended application.
@@ -300,7 +300,7 @@ See [Payroll evidence and reconciliation](docs/PAYROLL-EVIDENCE.md) for storage,
 
 - [First-Time Setup Guide](docs/FIRST-TIME-SETUP.md)
 - [Changelog](CHANGELOG.md)
-- [v1.0.7 release notes, verification and known limitations](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7)
+- [v1.0.8 release notes, verification and known limitations](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.8)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Domain rules](docs/DOMAIN.md)
 - [Development guide](docs/DEVELOPMENT.md)
