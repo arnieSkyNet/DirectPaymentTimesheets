@@ -1,7 +1,6 @@
 # DirectPaymentTimesheets architecture
 
-This describes the unreleased development package defined in [Cargo.toml](../Cargo.toml), using SQLite schema 42. Stage/schema
-headings identify historical introductions. Published v1.0.6 packages remain separate; see [downloads](../README.md#download).
+This describes [v1.0.8 source](../Cargo.toml), using SQLite schema 42. Stage and schema headings identify historical introductions. See the [published v1.0.7 packages](../README.md#downloads-and-installation-instructions).
 
 ## Shape of the application
 
@@ -84,7 +83,7 @@ The screen retains `Local::now()` only for persisted timestamps, not payroll-per
 
 `pay_rate_allocation` builds a reconciled integer-minute representation used by PDF preparation and schema-19 snapshots. Imported shifts retain TimesheetEntry ID, work/start date and minutes, and resolve the newest pay-rate row effective at that date. Manual adjustments are separate persisted items; imported source rows are never rewritten.
 
-CSV `worked_minutes` comes directly from the imported worked-duration field; import does not recalculate it from start/end values or apply the persisted rounding setting. Successful source files are copied to `archive/YYYY/MM/` with timestamped names and recorded in `import_audit`.
+CSV `worked_minutes` follows the saved duration method. [CSV import settings](CSV-IMPORT.md) support the exported duration, exported duration less break, elapsed time, or elapsed time less break. Raw durations remain unrounded until payroll preparation. Shift dates determine historical attribution. Successful source files are copied to `archive/YYYY/MM/` with timestamped names and recorded in `import_audit`.
 
 Snapshot items distinguish imported work, late previous-cycle work, manual adjustments and opaque legacy aggregates. Ordinary allocated items require rate evidence. Legacy pre-schema-19 aggregates allow nullable work/rate fields precisely because the original details cannot be reconstructed.
 
@@ -92,7 +91,7 @@ Late-shift detection uses only a successfully submitted snapshot as membership e
 
 ## PDF candidate lifecycle
 
-`PdfGenerator` renders the provider form from reconciled preparation data and configured fonts. Weekly Hours Worked contains only the final hours value; rate portions stay internal.
+`PdfGenerator` renders the provider form from reconciled preparation data and configured fonts. Weekly Worked shows the final hours value and repeats included ordinary carry on an Info only line. Rates stay internal. Signed historical Public Holiday adjustments use the existing correction and application ledger, independent of Worked snapshots. The PDF shows the signed Week 1 holiday adjustment alongside current dated entries and lists the historical components on a separate Info only page.
 
 `payroll_snapshot_service::publish_candidate` coordinates output safely:
 

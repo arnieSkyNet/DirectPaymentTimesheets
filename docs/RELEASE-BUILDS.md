@@ -6,10 +6,12 @@ Current checkout descends from clean baseline
 `43763642406`; their SHA-256 hashes match the complete manifest and individual
 sidecars. See [retained inventory](CLEAN-BASELINE-PACKAGES.json).
 
-The 16 November 2026 working-tree remediation changes dependencies and source.
-The baseline packages do not include those changes. Current source needs a new
-reviewed commit/package set and applicable native checks; see
+The 16 November 2026 working-tree remediation changed dependencies and source.
+The baseline packages did not include those changes. That checkpoint called for a
+reviewed commit and package set with applicable native checks. See
 [security remediation](SECURITY-REMEDIATION.md). No native gates were activated.
+
+Current source is v1.0.8, schema 42. Its Debian amd64 synthetic payroll acceptance does not establish native installer acceptance. The published installers remain v1.0.7. See the [changelog](../CHANGELOG.md) for the v1.0.8 source changes.
 
 Historical v1.0.7 publication on 10 November 2026 is recorded in the inherited
 README against `2ae393f`; that source is not the fresh repository baseline.

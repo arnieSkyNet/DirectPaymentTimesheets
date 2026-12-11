@@ -83,6 +83,8 @@ entry in subsequent cycles. This affects the outstanding list, not acceptance of
 CSV rows: valid files containing earlier actuals and current-cycle hours still
 use the ordinary importer, audit, duplicate and reconciliation paths.
 
+Historical Public Holiday actuals are reviewed separately from ordinary Worked in the receiving preparation. Revised qualifying evidence requires confirmation again. Accepted holiday adjustments are credited against the revised difference, and the next applicable cycle carries only the residual. See [historical holiday reconciliation](PAYROLL-EVIDENCE.md#signed-historical-public-holiday-reconciliation).
+
 Regressions exercise real CSV import, the clipboard paste handler and the internal
 clock-in/complete API across subsequent cycles, including positive and negative
 carry, settled history, saved downward corrections and repeat preparation. They

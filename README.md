@@ -4,10 +4,10 @@ Direct Payment Timesheets is a local desktop application for managing UK Direct 
 
 ## Source and release status
 
-- **Current source on `main`: v1.0.8.** This version can be built with Cargo and passed production acceptance on Debian amd64 on 24 November 2026.
+- **Current source: v1.0.8, SQLite schema 42.** Automated acceptance on Debian amd64 included the complete synthetic four-PA January payroll workflow and mocked email acceptance. See the [changelog](CHANGELOG.md).
 - **Latest official downloadable release: v1.0.7.** The installation packages and download badges below are for this release.
 
-Official multi-platform v1.0.8 installation packages are expected to be built after the GitHub Actions allowance resets on 6 December 2026, subject to successful builds and verification. No official v1.0.8 installation packages are available to download yet.
+Official v1.0.8 installation packages are pending build and release verification.
 
 ## Downloads and installation instructions
 
@@ -15,7 +15,7 @@ Official multi-platform v1.0.8 installation packages are expected to be built af
 
 The links below download directly from the project's official GitHub v1.0.7 release.
 
-**Already installed? Start with the [First-Time Setup Guide for v1.0.7](docs/FIRST-TIME-SETUP.md)** — employer and PA details, email, the provider's payroll schedule, hours and your first PDF timesheet.
+**Already installed? Start with the [First-Time Setup Guide](docs/FIRST-TIME-SETUP.md)** — employer and PA details, email, the provider's payroll schedule, hours and your first PDF timesheet.
 
 Choose your computer and installed operating system below. On Linux, choose either the `.deb` installer or the portable AppImage.
 
@@ -190,7 +190,7 @@ PA Maintenance includes effective-dated Contracted/Variable Hours Basis, Start/L
 - Schedule-driven payroll rollover rather than hard-coded calendar-year selection.
 - A Dashboard operational payroll-period selector for deliberate current, historical or future work.
 - Payroll Timesheet Preparation bound to the selected period, including manual Hours Worked corrections, dated leave, structured sickness dates, public holidays and weekly mileage.
-- Select England and Wales (default), Scotland or Northern Ireland in Payroll Settings. GOV.UK holiday dates refresh in the background and can be refreshed manually; validated cached dates work offline. Coverage/fallback warnings remain visible. Existing drafts and historical PDFs are preserved, and identifying holidays never automatically subtracts worked hours.
+- Select England and Wales (default), Scotland or Northern Ireland in Payroll Settings. GOV.UK holiday dates refresh in the background and can be refreshed manually; validated cached dates work offline. Coverage and fallback warnings remain visible. New preparations start with zero-hour dates. Existing editable drafts offer missing dates as unsaved zero-hour suggestions that **Save** persists. Existing entries and accepted submissions are preserved. Calendar dates establish what to review and confer no pay entitlement.
 - Submitted timesheets can be amended, saved and regenerated without an unlocking approval. Earlier versions/submissions remain auditable; the latest regenerated saved version governs later reconciliation. Actual unresolved delivery remains protected, and edited PDFs must be regenerated before sending. See [timesheet amendments](docs/TIMESHEET-AMENDMENTS.md).
 
 By default, imported `worked_minutes` is parsed from the CSV Worked Hours field. Payroll Settings → CSV Import also supports Worked Hours minus Break, End minus Start, and End minus Start minus Break, with configurable heading aliases and enabled columns. Import preserves the selected interpretation and unrounded source minutes; later settings changes do not reinterpret historical imports. See [CSV import](docs/CSV-IMPORT.md). For open payroll, selected evidence from both sources is converted to payable minutes using Payroll Settings rounding; original source minutes remain unchanged. The current default is 15 minutes Up. CSV rate and amount fields are retained as imported data but are not the authoritative payroll rate; maintained PA rate history is authoritative.
@@ -202,6 +202,8 @@ The Dashboard groups the workflow into three rows:
 | Enter Hours/Shifts | Import Hours CSV | View Imported Hours |
 | Payroll Timesheet Preparation | Generate Payroll Timesheets | Email Payroll Timesheets |
 | Import Payroll Documents | Email Payslips | View Payroll Schedule |
+
+**Import Summary** shows the latest recorded CSV file outcome after restart and keeps the last successful result visible after a later failure. **This session** shows live activity for the current launch. Use **View Imported Hours** and **View Payroll Schedule** to load their panels. **Payslip Delivery Status** reflects the selected-period payslip roster.
 
 ### Payroll PDFs and historical evidence
 
@@ -272,6 +274,9 @@ User-facing labels use Payroll Week, the four-week date range and pay date. Inte
 - Restore accepts only recognised DirectPaymentTimesheets backup directories, not arbitrary SQLite files.
 - Historical annual-leave numeric rule history and sickness reference-period/accrual calculations are not implemented. Guidance flags relevant legacy sickness hours and structured sickness dates for additional variable-hours review without adding sickness accrual figures.
 - Automatic promotion/emailing of archival ordinary payslips remains future work. Durable CSV SHA-256 content/path identity and row provenance are implemented (schema38). Timesheet and payslip/supplement uncertainty have explicit audited review workflows.
+- Direct emoji input can lose a standalone IME commit in some text widgets. Clipboard paste and composition are different input paths.
+- An intermittent Sickness keyboard issue has been reported and remains unreproduced.
+- Payroll provider acceptance of a negative Public Holiday total is unverified. If Payroll accepts only nonnegative inputs, agree a separate prior-period adjustment or manual correction process before submitting that case.
 - Authentication, roles and web/mobile access are not implemented. `email_archive` has no actual email-archiving consumer.
 
 The existing user-triggered GitHub **Check for updates** reports newer versions and installation guidance; it does not download or install updates. Users must manually download and install the appropriate GitHub release asset.
@@ -285,13 +290,14 @@ Personal Assistants have an optional Leaving date, stored as canonical `DD/MM/YY
 
 ### Payroll evidence and reconciliation
 
-Completed Hours Shift records now feed payroll alongside Hours Keeper imports, while both original sources remain separate. Possible overlapping shifts use one consolidated, audited duplicate resolver. Preparation preserves sent submissions, offers contextual correction/resubmission or carry-forward, and treats each PA's definitively Sent payslip as settlement. Historical payment uncertainty and aggregate negative estimate corrections require explicit contextual reviews. Signed corrections persist, never make payable worked hours negative, and appear on PDFs only through final bold totals plus a subordinate `(Info only +/-X.XX hours)` line.
+Completed Hours Shift records now feed payroll alongside Hours Keeper imports, while both original sources remain separate. Possible overlapping shifts use one consolidated, audited duplicate resolver. Preparation preserves sent submissions, offers contextual correction/resubmission or carry-forward, and treats each PA's definitively Sent payslip as settlement. Historical payment uncertainty and aggregate negative estimate corrections require explicit contextual reviews. Confirmed ordinary-hours differences use the PA’s own accepted history. Full signed carry is included in Week 1 Worked and can make it negative. The subordinate `(Info only +/-X.XX hours)` line repeats the included amount. Historical holiday actuals are classified separately by PA and date, including explicit zero. Their outstanding signed difference appears in Week 1 Public Holiday alongside unchanged current dated entries. A separate Info only appendix lists historical dates and amounts. The application keeps actual Christmas Day and Boxing Day distinct from published substitute holidays.
 
 See [Payroll evidence and reconciliation](docs/PAYROLL-EVIDENCE.md) for storage, safeguards, limitations of historical evidence and the manual verification sequence.
 
 ## Documentation
 
-- [First-Time Setup Guide for v1.0.7](docs/FIRST-TIME-SETUP.md)
+- [First-Time Setup Guide](docs/FIRST-TIME-SETUP.md)
+- [Changelog](CHANGELOG.md)
 - [v1.0.7 release notes, verification and known limitations](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases/tag/v1.0.7)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Domain rules](docs/DOMAIN.md)

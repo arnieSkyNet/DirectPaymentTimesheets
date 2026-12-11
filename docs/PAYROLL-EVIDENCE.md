@@ -1,8 +1,7 @@
-# Payroll evidence and reconciliation (schema 29)
+# Payroll evidence and reconciliation
 
-Schema29 is the historical evidence-migration milestone described here. Current
-scope is the unreleased development package defined in [Cargo.toml](../Cargo.toml), using SQLite schema 42. Published v1.0.6 packages remain separate;
-see [downloads](../README.md#download).
+Current behavior describes v1.0.8 and SQLite schema 42. Schema headings retain
+their historical migration milestones. See the [published downloads](../README.md#downloads-and-installation-instructions) and [changelog](../CHANGELOG.md).
 
 ## Sources and possible duplicates
 
@@ -19,7 +18,7 @@ Import retains conflicting same-start and within-file duplicate candidates inste
 Milestones are per PA/payroll period, not schedule-wide:
 
 1. Editable preparation uses current eligible evidence and explicit manual adjustments.
-2. A successfully emailed timesheet preserves submitted evidence. In v1.0.7/schema42, submitted and settled preparation allows explicit saved amendments without a Correct/Resubmit unlock. Generate the replacement PDF separately, then review and send it separately. Original submissions and documents remain retained. Later reconciliation uses the latest definitively accepted submission, including acceptance established by audited delivery review. **Carry correction forward** remains an explicit audited decision for discrepancies requiring it, including completeness confirmation for aggregate reductions; unsaved preparation drafts must be saved/discarded first. See [timesheet amendments](TIMESHEET-AMENDMENTS.md).
+2. A successfully emailed timesheet preserves submitted evidence. In schema 42, submitted and settled preparation allows explicit saved amendments without a Correct/Resubmit unlock. Generate the replacement PDF separately, then review and send it separately. Original submissions and documents remain retained. Later reconciliation uses the latest definitively accepted submission, including acceptance established by audited delivery review. **Carry correction forward** remains an explicit audited decision for discrepancies requiring it, including completeness confirmation for aggregate reductions; unsaved preparation drafts must be saved/discarded first. See [timesheet amendments](TIMESHEET-AMENDMENTS.md).
 3. A definitively Sent per-PA `email_type='payslip'` status establishes settlement. Indeterminate delivery remains protected. P60/P45 per-document delivery does not settle payroll or complete a schedule; see [schema31 documents](DATABASE-SCHEMA.md#schema-31-cycle-independent-pa-payroll-documents). Settled history cannot be silently recalculated; deliberate saved amendments retain original evidence and do not mark email as sent.
 
 ## Payroll document history and corrections (schemas 31, 33 and 35)
@@ -69,13 +68,42 @@ Post-submission evidence differences are not silently written into the original 
 
 An aggregate negative difference, including a source-less shortfall after an accepted amendment, is only a proposal until the user explicitly confirms that actual evidence for the displayed aggregate portions is complete and chooses carry-forward. A completed estimated week with zero actual hours can be confirmed as complete and carried forward. Missing imports or entries alone never post a deduction. Confirmation is recorded with the discrepancy and submission relationship. Future weekly portions are not proposed as actual shortfalls. Historical aggregate reviews do not fabricate source membership or rates.
 
+## Signed historical Public Holiday reconciliation
+
+For each PA, preparation compares the confirmed actual minutes on a historical
+date with that PA's own accepted submitted Public Holiday hours. Dated accepted
+entries can establish an explicit zero baseline. A calendar-only date can prompt
+classification of imported work where the accepted week's dated holiday rows
+account for its total, including zero. Direct clocked work is offered when the
+accepted submission has a dated entry. An ambiguous period or evidence already
+recorded as ordinary Worked requires resolution before allocation.
+
+In the receiving preparation, select the shifts that qualify and use **Confirm
+holiday actuals** or explicitly **Confirm zero holiday hours**. Confirmed actuals
+equal to the submitted amount produce no new adjustment. The application combines
+the signed outstanding differences across eligible historical weeks and periods
+in Week 1 Public Holiday, separate from Worked. For example, a fictional PA with
+5 hours confirmed against 4 accepted on Christmas Day and 4 hours against 6 on
+actual Boxing Day has a net prior holiday adjustment of −1 hour. A current
+dated substitute bank holiday entry remains at its recorded date and hours.
+
+A revised choice or materially changed actual invalidates the pending adjustment
+and requires fresh confirmation. When earlier amounts have been accepted, the
+next applicable cycle carries only the residual. The same correction ledger,
+candidate checks and submitted allocations enforce exactly-once application.
+The combined signed amount is printed as a prior adjustment, with constituent
+historical dates and amounts on an **Info only** page. The appendix repeats the
+applied amounts. A negative total can be represented, but live payroll provider
+acceptance is unverified. A provider with a nonnegative-only input needs a
+separate prior-period adjustment or a manual correction process.
+
 ## Corrections, totals and audit
 
 `payroll_corrections` retains separate signed components with origin, submission, decision, source/date/rate evidence when known, reason and timestamp. `payroll_correction_evidence` links actual source evidence covered by an aggregate reconciliation so it cannot also flow through as a full unpaid shift. `payroll_correction_applications` records current preparation reservations; immutable `payroll_submission_corrections` records their submitted applications. An open preparation or generated PDF leaves accepted applications unchanged. A claimed unresolved delivery reserves the correction against competing submissions until reviewed or finalised.
 
 For each PA, compare each submitted estimate week with eligible actuals using the configured payroll rounding. Apply the full signed corrections in Week 1 of the next payroll cycle. Week 1 can be negative when a deduction exceeds the current worked hours. The latest accepted submission records the applied amounts, and unresolved delivery temporarily reserves its claimed corrections. Detailed components remain separate in the ledger while their signed sum appears on the Week 1 information line.
 
-The PDF's bold worked-hours values already include applied corrections. The subordinate line is exactly the simple signed form `(Info only -3.00 hours)` or `(Info only +2.00 hours)`. This line is never added to totals. Reasons and history belong in preparation's audit/details view. Contracted-hours entitlement does not participate. Existing explicit historical backfill adjustments retain their information-only treatment and unknown historical rate evidence. The one-off startup repair and its repeated public-holiday synchronisation have been retired. Startup no longer requires that repair’s source dataset or writes its historical values. Existing adjustment rows remain supported through the exact legacy reason matcher in `src/historical_adjustment_compatibility.rs`; this compatibility code does not write or reinterpret stored records.
+The PDF's bold worked-hours values already include applied ordinary corrections. The subordinate line is exactly the simple signed form `(Info only -3.00 hours)` or `(Info only +2.00 hours)`. This line is never added to totals. Reasons and history belong in preparation's audit/details view. Contracted-hours entitlement does not participate. Existing explicit historical backfill adjustments retain their information-only treatment and unknown historical rate evidence. The one-off startup repair and its repeated public-holiday synchronisation have been retired. Startup no longer requires that repair’s source dataset or writes its historical values. Existing adjustment rows remain supported through the exact legacy reason matcher in `src/historical_adjustment_compatibility.rs`; this compatibility code does not write or reinterpret stored records.
 
 ## Manual verification with disposable data
 

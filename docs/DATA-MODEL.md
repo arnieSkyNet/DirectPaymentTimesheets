@@ -162,6 +162,8 @@ A worked-item snapshot row belongs to one payroll timesheet/week and records the
 
 Source types distinguish imported/direct work, outstanding dated work, manual adjustments, signed carry corrections and opaque legacy previous-cycle adjustments. Ordinary items require rate evidence. The explicit legacy source type retains only aggregate minutes because its historical date/rate cannot be reconstructed.
 
+Signed historical Public Holiday classifications and allocations use the existing reconciliation decision and correction tables. Their applications are separate from ordinary Worked snapshots and current dated holiday rows.
+
 Submitted source membership reserves evidence across periods; definitive ordinary-payslip settlement prevents repeat payment. Historical uncertainty and signed discrepancies follow the [evidence review rules](PAYROLL-EVIDENCE.md). An unsubmitted candidate is not membership evidence.
 
 ## Snapshot state

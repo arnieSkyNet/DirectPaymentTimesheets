@@ -1,4 +1,4 @@
-# Configurable hours CSV import (v1.0.7 Stage 1)
+# Configurable hours CSV import
 
 Payroll Settings → CSV Import controls **CSV rows to skip** (physical lines before
 the heading row), heading aliases, enabled columns and the hours calculation method.
@@ -46,7 +46,7 @@ retain the original interpretation, including the pre-deduction Worked Hours.
 
 All four methods leave durations **unrounded at import**. Existing payroll rounding
 applies once to each calculated shift at preparation, before weekly summation.
-PDF formatting remains unchanged. Discrepancy warnings use the original import's
+Discrepancy warnings use the original import's
 retained method: the legacy/default Worked Hours comparison remains elapsed minus
 break; Worked Hours minus Break and End minus Start minus Break compare the stored
 net duration against elapsed minus break; End minus Start compares against elapsed.
@@ -78,6 +78,23 @@ hash-verified archive to recover presence; ambiguous or unavailable evidence is
 displayed as Unavailable rather than inferred as zero. Legacy strict eight-column
 imports retain their required monetary values. No audit or archive is rewritten.
 The persisted `[csv_import]` configuration key is unchanged by the settings move.
+
+## Historical rows and Dashboard status in v1.0.8
+
+Folder and clipboard CSV rows use their shift dates. The Dashboard period
+controls the clipboard outstanding-PA prompt and the preparation target. A CSV
+can contain current shifts and new or corrected actuals from any eligible
+earlier period. Reopening the app shows the latest recorded CSV file result and
+the last successful result after a later failure. **This session** reports only
+the current launch. **View Imported Hours** loads the separate evidence view.
+
+Review a revised export before using it in payroll. Repeated files and identical
+rows do not add hours again. Previously accepted timesheets are retained.
+When a review affects an unsent PDF, generate it again before sending. For
+historical Public Holiday, explicitly classify qualifying shifts and confirm
+actual hours in preparation. CSV notes, omitted rows and the holiday calendar
+alone do not confirm entitlement or zero actuals. See
+[historical work and review](PAYROLL-EVIDENCE.md#historical-work-and-review).
 
 Older `[csv_import]` settings and interpretation audits without `enabled` load with
 all eight fields enabled, preserving their prior interpretation. New audits carry

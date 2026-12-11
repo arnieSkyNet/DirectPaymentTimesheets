@@ -5,55 +5,140 @@
 /dist/
 *.swp
 
-# Runtime databases, journals and user configuration (never fixtures).
-*.db
-*.db-*
-*.sqlite
-*.sqlite3
-*.sqlite-*
-*.sqlite3-*
-config.toml
-.env
-.env.*
-*.pem
-*.key
-*.p12
-*.pfx
-*.log
-*.bak
-*.backup
+# Runtime databases, journals and user configuration.
+*.[dD][bB]
+*.[dD][bB]3
+*.[sS][qQ][lL][iI][tT][eE]
+*.[sS][qQ][lL][iI][tT][eE]3
+*.[sS][qQ][lL][iI][tT][eE]2
+*.[dD][bB][fF]
+*.[dD][uU][cC][kK][dD][bB]
+*.[mM][dD][bB]
+*.[aA][cC][cC][dD][bB]
+*.[wW][aA][lL]
+*.[sS][hH][mM]
+*.[jJ][oO][uU][rR][nN][aA][lL]
+*.[dD][bB]-*
+*.[dD][bB]3-*
+*.[sS][qQ][lL][iI][tT][eE]-*
+*.[sS][qQ][lL][iI][tT][eE]2-*
+*.[sS][qQ][lL][iI][tT][eE]3-*
+*.[dD][uU][cC][kK][dD][bB]-*
+[cC][oO][nN][fF][iI][gG].[tT][oO][mM][lL]
+[cC][oO][nN][fF][iI][gG].[jJ][sS][oO][nN]
+[cC][oO][nN][fF][iI][gG].[yY][aA][mM][lL]
+[cC][oO][nN][fF][iI][gG].[yY][mM][lL]
+[cC][oO][nN][fF][iI][gG].[iI][nN][iI]
 
-# Business exports are created in disposable test directories, not tracked.
-# Any future sanitised file fixture needs a documented, exact-path exception.
-*.pdf
-*.docx
-*.csv
-*.zip
-*.eml
+# Credentials and private configuration.
+*.[pP][eE][mM]
+*.[kK][eE][yY]
+*.[pP]12
+*.[pP][fF][xX]
+*.[cC][rR][tT]
+*.[cC][eE][rR]
+*.[dD][eE][rR]
+*.[jJ][kK][sS]
+*.[kK][eE][yY][sS][tT][oO][rR][eE]
+*.[kK][dD][bB][xX]
+*.[pP][gG][pP]
+*.[gG][pP][gG]
+*.[pP][aA][sS][sS]
+*.[sS][eE][cC][rR][eE][tT]
+.[eE][nN][vV]
+.[eE][nN][vV].*
+[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[jJ][sS][oO][nN]
+[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[yY][aA][mM][lL]
+[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[yY][mM][lL]
+[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[tT][oO][mM][lL]
+[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[iI][nN][iI]
+[sS][eE][cC][rR][eE][tT][sS].[jJ][sS][oO][nN]
+[sS][eE][cC][rR][eE][tT][sS].[yY][aA][mM][lL]
+[sS][eE][cC][rR][eE][tT][sS].[yY][mM][lL]
+[sS][eE][cC][rR][eE][tT][sS].[tT][oO][mM][lL]
+[sS][eE][cC][rR][eE][tT][sS].[iI][nN][iI]
+[sS][eE][rR][vV][iI][cC][eE]-[aA][cC][cC][oO][uU][nN][tT].[jJ][sS][oO][nN]
+[sS][eE][rR][vV][iI][cC][eE]-[aA][cC][cC][oO][uU][nN][tT].[yY][aA][mM][lL]
+[sS][eE][rR][vV][iI][cC][eE]-[aA][cC][cC][oO][uU][nN][tT].[yY][mM][lL]
+[sS][eE][rR][vV][iI][cC][eE]-[aA][cC][cC][oO][uU][nN][tT].[tT][oO][mM][lL]
+[sS][eE][rR][vV][iI][cC][eE]-[aA][cC][cC][oO][uU][nN][tT].[iI][nN][iI]
+
+[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt].*
+[Ss][Ee][Cc][Rr][Ee][Tt][Ss].*
+[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss].*
+# Business exports and correspondence.
+*.[pP][dD][fF]
+*.[dD][oO][cC]
+*.[dD][oO][cC][xX]
+*.[dD][oO][cC][mM]
+*.[oO][dD][tT]
+*.[rR][tT][fF]
+*.[xX][lL][sS]
+*.[xX][lL][sS][xX]
+*.[xX][lL][sS][mM]
+*.[xX][lL][sS][bB]
+*.[oO][dD][sS]
+*.[cC][sS][vV]
+*.[tT][sS][vV]
+*.[nN][uU][mM][bB][eE][rR][sS]
+*.[eE][mM][lL]
+*.[mM][sS][gG]
+*.[mM][bB][oO][xX]
+
+# Archives, backups and export scratch files.
+*.[zZ][iI][pP]
+*.7[zZ]
+*.[rR][aA][rR]
+*.[tT][aA][rR]
+*.[gG][zZ]
+*.[xX][zZ]
+*.[bB][zZ]2
+*.[zZ][sS][tT]
+*.[tT][gG][zZ]
+*.[tT][bB][zZ]2
+*.[tT][xX][zZ]
+*.[dD][uU][mM][pP]
+*.[sS][qQ][lL]
+*.[bB][aA][kK]
+*.[bB][aA][cC][kK][uU][pP]
+*.[oO][lL][dD]
+*.[oO][rR][iI][gG]
+*.[tT][mM][pP]
+*.[lL][oO][gG]
+*.[bB][uU][nN][dD][lL][eE]
+[bB][aA][cC][kK][uU][pP]/
+[bB][aA][cC][kK][uU][pP][sS]/
+[pP][aA][yY][rR][oO][lL][lL]-[bB][aA][cC][kK][uU][pP]/
+[pP][aA][yY][rR][oO][lL][lL]-[bB][aA][cC][kK][uU][pP][sS]/
+
+# Loose screenshots and scans.
+*.[pP][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[wW][eE][bB][pP]
+*.[gG][iI][fF]
+*.[bB][mM][pP]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[aA][vV][iI][fF]
+*.[iI][cC][oO]
+*.[sS][vV][gG]
 
 # Repository-local runtime/output directories.
 /.directpaymenttimesheets/
 /import/
 /archive/
-/backups/
-/logs/
+/[lL][oO][gG][sS]/
 /generated/
 /signatures/
 /payslips/
 /payroll-information/
-/screenshots/
-
-# Only the two audited blank image placeholders belong in tracked data.
-/data/*
-!/data/sig-Employer.jpg
-!/data/sig-PA.jpg
+/[Ss][Cc][Rr][Ee][Ee][Nn][Ss][Hh][Oo][Tt][Ss]/
 
 # Local pre-change source backup; never distribute as a release artifact.
 src.before-email-timesheets/
-
-# Exact synthetic loopback SMTP identities; never production certificates.
-!/tests/fixtures/smtp/ca.pem
-!/tests/fixtures/smtp/server.p12
 
 # Interpreter, editor and platform caches.
 __pycache__/
@@ -82,17 +167,6 @@ Thumbs.db
 *.dmg
 *.AppImage
 
-# Database dumps and preservation archives require a separate audited exception.
-*.sql
-*.dump
-*.sql.gz
-*.tar
-*.tar.gz
-*.tar.xz
-*.tgz
-*.7z
-*.rar
-
 # Old Git stores, local credentials and investigation/preservation directories.
 .git/
 /.git-backup/
@@ -113,5 +187,15 @@ Thumbs.db
 /DPTS-Private-Workspaces/
 /source-preservation/
 
-# Required application schema; audited source, not a database export.
+# Audited repository resources and synthetic fixtures.
+/data/*
+!/data/sig-Employer.jpg
+!/data/sig-PA.jpg
+!/assets/direct-payment-timesheets.ico
+!/assets/direct-payment-timesheets.png
+!/docs/images/first-time-setup/[0-9][0-9]-*.png
+!/src/test_fixtures/signature-grayscale.jpg
+!/src/test_fixtures/signature-progressive.jpg
+!/tests/fixtures/smtp/ca.pem
+!/tests/fixtures/smtp/server.p12
 !/src/payroll_evidence/schema.sql

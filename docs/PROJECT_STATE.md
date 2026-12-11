@@ -2,7 +2,7 @@
 
 This document describes the unreleased development package defined in [Cargo.toml](../Cargo.toml). Source code, migrations and tests are the authority if this summary becomes stale.
 
-Current development uses SQLite schema 42. Published v1.0.6 packages remain the public downloads. Historical stage headings and dated acceptance reports retain their original versions, source commits and scope; they are not current-HEAD platform verification.
+Current source is v1.0.8 with SQLite schema 42. Published v1.0.7 packages remain the public downloads. Historical stage headings and dated acceptance reports retain their original versions, source commits and scope; they are not current-HEAD platform verification.
 
 ## Current release and platform
 
@@ -282,7 +282,17 @@ of open findings, not remediation. No native run, commit, push, package or relea
 has been performed. See [verification and dispatch prerequisites](NATIVE-SECURITY-VERIFICATION.md).
 
 
-## Current v1.0.7 integration and remaining acceptance — 7 November 2026
+## v1.0.8 payroll acceptance — December 2026
+
+The current source passed the four-PA synthetic January simulation, including
+independent ordinary and signed Public Holiday reconciliation, revised
+evidence before and after mocked acceptance, draft regeneration, duplicate
+prevention and preservation of accepted December payroll. The Debian amd64
+regression recorded 1,208 application tests, 23 integration tests and 42 focused
+reconciliation tests passed. Three native credential tests were ignored.
+See the [changelog](../CHANGELOG.md) and [current limitations](../README.md#current-limitations).
+
+## Historical v1.0.7 integration and remaining acceptance — 7 November 2026
 
 Microsoft personal-account device authorization, refresh and XOAUTH2 are implemented;
 organizational Microsoft 365 support is not. Real sign-in/provider authentication

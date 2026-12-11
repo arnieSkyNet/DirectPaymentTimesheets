@@ -1,14 +1,14 @@
-# First-Time Setup Guide — v1.0.7
+# First-Time Setup Guide
 
 > This guide retains genuine fictional v1.0.6 screenshots. Their plaintext-password warning is historical: current source uses OS credential stores. Remote plaintext relay now requires explicit consent; see [current security status](SECURITY-REMEDIATION.md). No screenshot has been repainted or presented as a new-version capture.
 
 DirectPaymentTimesheets helps a Direct Payment employer record PA hours, prepare four-week payroll timesheets, send them to Payroll and distribute returned payslips. It does not calculate a complete payroll or replace your payroll provider's advice.
 
-Use this guide with **v1.0.7, database schema 42**. Examples use UK dates, such as **09/11/2026**, and 24-hour times. Keep real payroll information private.
+The installation instructions cover the published **v1.0.7** packages. Steps marked v1.0.8 describe the newer source. Both use **database schema 42**. Examples use UK dates, such as **09/11/2026**, and 24-hour times. Keep real payroll information private.
 
 ## 1. Install the right package
 
-Download only from the project's [official releases](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases). Choose an asset labelled **1.0.7** when it is published; a successful build or an older download is not a published v1.0.7 release. Check the release's checksums if supplied. Close every running copy before installing an upgrade.
+Download only from the project's [official releases](https://github.com/arnieSkyNet/DirectPaymentTimesheets/releases). Choose the published asset labelled **1.0.7** for your platform. Check the release's checksums if supplied. Close every running copy before installing an upgrade.
 
 | Computer | Package to choose |
 |---|---|
@@ -115,7 +115,7 @@ First open **Payroll Settings → CSV Import**:
 
 Required fields cannot be disabled. A break-deducting method requires an explicit Break on every row, including zero for no break. Otherwise an optional break does not reduce hours. Do not subtract a break twice. Disabled/unknown columns are ignored; omitted Rate/Amount values display as Missing and do not supply the PA's authoritative payroll rate.
 
-Save settings, put exports in the configured **CSV Import Folder**, then choose **Import Hours CSV** on the Dashboard. This scans the folder first; it is not a file-picker action. Review **Import Summary**, refused rows/files and any duplicate review. Use **View Imported Hours** to inspect the evidence. Changing parser settings affects new evidence, not the interpretation of previously retained imports.
+Save settings, put exports in the configured **CSV Import Folder**, then choose **Import Hours CSV** on the Dashboard. This scans the folder first; it is not a file-picker action. Review **Import Summary**, refused rows/files and any duplicate review. In v1.0.8 it shows the latest recorded CSV file result after restart and retains the last successful result after a later failure. **This session** covers the current launch. Dates in valid rows determine their payroll attribution, so a file may include both current and earlier periods. Use **View Imported Hours** to inspect the evidence. Changing parser settings affects new evidence, not the interpretation of previously retained imports.
 
 ### Clipboard fallback
 
@@ -137,6 +137,32 @@ In **Payroll Settings → Payroll Provider**, select the agreed increment and Up
 6. Read the per-PA result and **Timesheet Email Status**. A generated PDF is not a submission; a successful application SMTP send records the submitted baseline. SMTP acceptance alone does not prove receipt by Payroll.
 
 Do not repeatedly click Send after a timeout or uncertain result. The application retains uncertain delivery evidence and blocks unsafe retries. Reconcile the outcome with Payroll and use the offered documented review before further sending. Resends and larger batches require additional acknowledgement.
+
+### Review historical differences in v1.0.8
+
+In the receiving period, open **Payroll Timesheet Preparation** and select the PA.
+In **Historical weekly reconciliation**, compare accepted Worked hours with the
+available actual evidence. Resolve overlapping or revised export rows first.
+Where requested, confirm that the actuals are complete or that no actual work
+took place. Use **Carry correction forward** for the displayed ordinary
+adjustment. A missing row alone is not a confirmation of zero. Review each PA
+independently.
+
+In **Public holiday evidence requires classification**, select the shifts that
+qualify on each date and choose **Confirm holiday actuals**. Use **Confirm zero
+holiday hours** only when you have verified that none qualified. A calendar
+suggestion is a date to review. For existing editable drafts, missing
+dates appear as zero-hour suggestions until you save. Christmas Day and actual
+Boxing Day can be shown separately from a published substitute bank holiday.
+
+The PDF includes ordinary carry in Week 1 **Worked**. Its **Info only** amount
+is already included in that number. The signed holiday adjustment appears
+separately in Week 1 **Public Holiday**, with current-period dated entries intact
+and historical details on an **Info only** page. If a deduction leaves a
+negative holiday total, check whether Payroll needs a separate prior-period
+correction. Acceptance by a live provider has not been verified. Regenerate the
+PDF after material evidence changes. An accepted adjustment is counted once,
+even after repeated imports or generation.
 
 ### Amend a submitted or settled timesheet
 
@@ -219,7 +245,7 @@ Configuration is replaced only if the selected backup includes it; otherwise cur
 | Problem | What to check |
 |---|---|
 | No payroll period | Import the provider's Prep Sheet through **Import Payroll Documents**, then check **View Payroll Schedule**. |
-| No eligible PA/document | Check PA status, selected period, saved preparation, generation/import results and any unresolved delivery. Current recipient lists exclude departed PAs. |
+| No eligible PA/document | Check PA status, selected period, saved preparation, generation/import results and any unresolved delivery. Selected-period eligibility and retained payslip documents can include a former PA. Check the selected period and the document type. |
 | CSV rejected or hours wrong | Check introductory rows, heading aliases, selected hours method, explicit breaks where required and unambiguous PA names. Inspect duplicate/error reports before importing again. |
 | PDF cannot be generated | Check configured output folder, font files, effective pay rates, preparation validation and signature messages. |
 | File path/storage warning | Check permissions and the configured location. Do not bypass ownership/ACL safeguards or run as administrator merely to suppress the warning. Preserve existing data before changing paths. |
