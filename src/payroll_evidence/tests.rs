@@ -585,6 +585,7 @@ fn concrete_settled_edit_creates_difference_without_blanket_completeness() {
 #[test]
 fn separate_corrections_consolidate_without_losing_components() {
     let cs = [120, -180, -60].map(|minutes| reconciliation::CorrectionApplication {
+        public_holiday: false,
         id: minutes,
         minutes,
         date: None,
@@ -1888,6 +1889,7 @@ fn manual_preparation_leaves_seven_reviews_open_and_carries_only_selected_balanc
 #[test]
 fn stage2a_business_examples_deduction_stays_in_week_one() {
     let deduction = reconciliation::CorrectionApplication {
+        public_holiday: false,
         id: 1,
         minutes: -960,
         date: None,

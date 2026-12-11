@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub struct ReviewUi {
     complete: HashSet<(i64, String)>,
+    holiday_selection: std::collections::HashMap<(i64, NaiveDate, String), HashSet<String>>,
     cached: std::collections::HashMap<i64, ReviewData>,
     error: String,
     #[cfg(test)]
@@ -253,15 +254,54 @@ impl ReviewUi {
                 }
                 if let Some(plan) = &data.plan {
                     if !plan.holiday_reviews.is_empty() {
-                        ui.strong("Public holiday evidence requires classification");
+                        ui.strong(if plan.holiday_reviews.iter().any(|review| review.confirmed.is_none()) {
+                            "Public holiday evidence requires classification"
+                        } else {
+                            "Historical public holiday reconciliation"
+                        });
                         for review in &plan.holiday_reviews {
                             ui.group(|ui| {
                                 ui.strong(format!("{name} · Public Holiday · {}", review.date.format("%d/%m/%Y")));
                                 ui.label(format!(
-                                    "Accepted Public Holiday: {:.2}h · Unclassified work evidence: {:.2}h",
+                                    "Accepted Public Holiday: {:.2}h · Work available for review: {:.2}h",
                                     review.submitted_hours, review.observed_minutes as f64 / 60.0,
                                 ));
-                                ui.label("Category unverified. The affected comparison is held for review.");
+                                let key = (review.origin, review.date, review.signature.clone());
+                                let selected = self.holiday_selection.entry(key.clone())
+                                    .or_insert_with(|| review.selected.iter().cloned().collect());
+                                for entry in &review.evidence {
+                                    let item = entry.key();
+                                    let mut qualifies = selected.contains(&item);
+                                    if ui.checkbox(&mut qualifies, format!(
+                                        "Public Holiday · {} – {} · {:.2}h",
+                                        entry.start, entry.end, entry.minutes as f64 / 60.0,
+                                    )).changed() {
+                                        if qualifies { selected.insert(item); } else { selected.remove(&item); }
+                                    }
+                                }
+                                let minutes: i64 = review.evidence.iter()
+                                    .filter(|entry| selected.contains(&entry.key()))
+                                    .map(|entry| entry.minutes).sum();
+                                ui.label(format!("Selected actual: {:.2}h · Difference from accepted: {:+.2}h",
+                                    minutes as f64 / 60.0, minutes as f64 / 60.0 - review.submitted_hours));
+                                if review.confirmed.is_none() {
+                                    ui.label("Select qualifying shifts. Confirm with none selected only when actual holiday work was zero.");
+                                } else {
+                                    ui.label("Actuals confirmed. Any outstanding difference goes to Week 1 Public Holiday.");
+                                }
+                                let enabled = !preparation_dirty && !data.replacement
+                                    && (review.confirmed.is_none() || *selected != review.selected.iter().cloned().collect());
+                                let action = if minutes == 0 { "Confirm zero holiday hours" } else { "Confirm holiday actuals" };
+                                if ui.add_enabled(enabled, egui::Button::new(action)).clicked() {
+                                    match reconciliation::confirm_holiday(app, record, review, selected) {
+                                        Ok(()) => {
+                                            self.holiday_selection.remove(&key);
+                                            self.error.clear();
+                                            changed = true;
+                                        }
+                                        Err(error) => self.error = error.to_string(),
+                                    }
+                                }
                             });
                         }
                     }

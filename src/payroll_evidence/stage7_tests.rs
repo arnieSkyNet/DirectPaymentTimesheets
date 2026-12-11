@@ -748,6 +748,14 @@ fn stage2b_amendment_does_not_reround_unchanged_paid_shift_when_actual_arrives()
     ));
     assert_eq!(app.get_timesheets().unwrap().len(), 2);
     assert_eq!(lifecycle::items(&db, sid).unwrap(), original);
+    // The late shift falls on Good Friday. Explicitly classify it as ordinary
+    // work before checking the unchanged rounding and amendment behavior.
+    let (next, _) = period(&app, 2, "2026-04-29", 1);
+    let plan = reconciliation::plan(&app, &next).unwrap();
+    let review = plan.holiday_reviews.iter()
+        .find(|review| review.date == NaiveDate::from_ymd_opt(2026, 4, 3).unwrap())
+        .unwrap();
+    reconciliation::confirm_holiday(&app, &next, review, &HashSet::new()).unwrap();
     let proposed = reconciliation::changes(&app, &record).unwrap();
     assert_eq!(
         proposed

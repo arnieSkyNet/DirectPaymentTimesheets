@@ -664,13 +664,31 @@ pub(crate) fn history(app: &Application, record: &PayrollTimesheet) -> Result<Ve
     }
 
     let mut stmt = db.prepare(
-        "SELECT kind,decided_at,evidence FROM payroll_reconciliation_decisions WHERE payroll_timesheet_id=?1 ORDER BY id",
+        "SELECT kind,decided_at,evidence,evidence_key FROM payroll_reconciliation_decisions WHERE payroll_timesheet_id=?1 ORDER BY id",
     )?;
     let mut rows = stmt.query([record.id])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;
         let at: String = row.get(1)?;
         let evidence: String = row.get(2)?;
+        let key: String = row.get(3)?;
+        if key.starts_with("public-holiday:") {
+            let value: toml::Value = toml::from_str(&evidence)?;
+            let date = value.get("date").and_then(toml::Value::as_str).and_then(uk_date);
+            let mut details = date.map(|date| vec![format!("Historical holiday: {date}")]).unwrap_or_default();
+            for (field, label) in [
+                ("submitted_minutes", "Accepted Public Holiday"),
+                ("actual_minutes", "Confirmed actual Public Holiday"),
+                ("previously_applied_minutes", "Previously submitted adjustment"),
+            ] {
+                if let Some(minutes) = value.get(field).and_then(toml::Value::as_integer) {
+                    details.push(format!("{label}: {}", signed_duration(minutes)));
+                }
+            }
+            entries.push(Entry::new(Some(&at), "Historical public holiday actuals confirmed",
+                "An outstanding difference is allocated to Week 1 Public Holiday, separate from Worked.", details));
+            continue;
+        }
         let (summary, effect) = match kind.as_str() {
             "already_paid" => ("Shift marked as included in previous payroll", "This decision did not add hours to later payroll."),
             "unpaid" => ("Shift marked for carry-forward", "The decision identified extra hours for a later period. It does not confirm they were submitted or paid."),
@@ -687,8 +705,12 @@ pub(crate) fn history(app: &Application, record: &PayrollTimesheet) -> Result<Ve
     }
 
     let mut stmt = db.prepare(
-        "SELECT id,minutes,reason,created_at,work_date,total_hourly_rate
-         FROM payroll_corrections WHERE personal_assistant_id=?1 ORDER BY id",
+        "SELECT c.id,c.minutes,c.reason,c.created_at,c.work_date,c.total_hourly_rate,
+                c.evidence_key LIKE 'public-holiday:%' AND EXISTS (
+                    SELECT 1 FROM payroll_reconciliation_decisions d
+                    WHERE d.payroll_timesheet_id=c.origin_payroll_timesheet_id AND d.id>c.decision_id
+                      AND d.evidence_key LIKE substr(c.evidence_key,1,instr(c.evidence_key,'|'))||'%')
+         FROM payroll_corrections c WHERE c.personal_assistant_id=?1 ORDER BY c.id",
     )?;
     let mut rows = stmt.query([record.personal_assistant_id])?;
     while let Some(row) = rows.next()? {
@@ -698,6 +720,7 @@ pub(crate) fn history(app: &Application, record: &PayrollTimesheet) -> Result<Ve
         let at: String = row.get(3)?;
         let work_date: Option<String> = row.get(4)?;
         let rate: Option<f64> = row.get(5)?;
+        let superseded: bool = row.get(6)?;
         let submitted = lifecycle::submitted_correction_minutes(&db, id, None)?;
         let remaining = minutes.checked_sub(submitted);
         let summary = match reason.as_str() {
@@ -710,6 +733,7 @@ pub(crate) fn history(app: &Application, record: &PayrollTimesheet) -> Result<Ve
             "Audited submitted/actual evidence difference" => {
                 "Correction based on a reviewed difference between submitted and actual hours"
             }
+            "Confirmed historical public holiday difference" => "Historical Public Holiday adjustment",
             _ => "Payroll correction recorded",
         };
         let mut details = Vec::new();
@@ -724,6 +748,10 @@ pub(crate) fn history(app: &Application, record: &PayrollTimesheet) -> Result<Ve
                 "{}; fully included in submitted payroll.",
                 adjustment(minutes)
             ),
+            Some(_) if superseded => {
+                format!("{}; superseded by a later holiday review. Submitted: {}.",
+                    adjustment(minutes), adjustment(submitted).to_lowercase())
+            }
             Some(_) if submitted == 0 => {
                 format!("{}; still outside submitted payroll.", adjustment(minutes))
             }

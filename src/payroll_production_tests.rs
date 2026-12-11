@@ -4896,6 +4896,13 @@ fn stage2a_historical_december_early_submission_and_january_reconciliation() {
             ("04/01/2027", 60),
         ],
     );
+    // The 28 December substitute bank holiday shift in this fixture was
+    // ordinary work. Record that decision before checking the Worked balance.
+    let plan = reconciliation::plan(&app.application, &current).unwrap();
+    let review = plan.holiday_reviews.iter()
+        .find(|review| review.date == chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap())
+        .unwrap();
+    reconciliation::confirm_holiday(&app.application, &current, review, &Default::default()).unwrap();
     let changed = reconciliation::changes(&app.application, &record).unwrap();
     assert_eq!(
         changed
@@ -5459,3 +5466,6 @@ fn dashboard_calendar_dashboard_persisted_csv_and_selected_payslip_roster() {
     assert!(labels.iter().any(|(label,y)| label=="PA2 Test" && *y>payslip));
     assert!(!labels.iter().any(|(label,y)| label=="PA3 Test" && *y>payslip));
 }
+
+#[path = "january_holiday_acceptance.rs"]
+mod january_holiday_acceptance;

@@ -25,6 +25,7 @@ pub struct TimesheetPdfData<'a> {
     pub travel_miles: [&'a str; 4],
 
     pub previous_cycle_hours: Option<&'a str>,
+    pub historical_public_holidays: &'a [(chrono::NaiveDate, i64)],
     pub payroll_department_notes: &'a str,
     pub sickness_correction_note: Option<&'a str>,
 
@@ -285,6 +286,22 @@ impl PdfGenerator {
             ("Travel\nMiles\nclaimed @\n.40p/mile", 25.0),
         ];
 
+        let holiday_adjustment = if data.historical_public_holidays.is_empty() {
+            None
+        } else {
+            Some(data.historical_public_holidays.iter().try_fold(0i64, |sum, (_, minutes)| {
+                sum.checked_add(*minutes).ok_or("Public holiday adjustment overflow")
+            })?)
+        };
+        let adjustment_in_table = data.public_holidays[0].len() <= 3;
+        if let Some(minutes) = holiday_adjustment.filter(|_| !adjustment_in_table) {
+            // Keep the dated rows at their normal size if the Week 1 cell is full.
+            write_text(
+                &mut ops,
+                &format!("Week 1 Public Holiday: {:+.2} hours (Prior adj.)", minutes as f64 / 60.0),
+                105.0, 260.0, 8.0, true, TextAlignment::Centre, &bold_id, &regular_id,
+            );
+        }
         draw_table(
             &mut ops,
             table_x,
@@ -299,6 +316,7 @@ impl PdfGenerator {
             &data.public_holidays,
             &data.travel_miles,
             data.previous_cycle_hours,
+            holiday_adjustment.filter(|_| adjustment_in_table),
             pdf_config,
             &bold_id,
             &regular_id,
@@ -468,9 +486,28 @@ impl PdfGenerator {
         // Create PDF
         // ------------------------------------------------------------
 
-        let page = PdfPage::new(Mm(210.0), Mm(297.0), ops);
-
-        document.with_pages(vec![page]);
+        let mut pages = vec![PdfPage::new(Mm(210.0), Mm(297.0), ops)];
+        for adjustments in data.historical_public_holidays.chunks(40) {
+            let mut details = Vec::new();
+            for (index, line) in [
+                "Historical Public Holiday adjustments (Info only)".to_owned(),
+                format!("{} · Week commencing {}", data.personal_assistant_name, data.week_commencing_dates[0]),
+                "These amounts are included in the signed Week 1 Public Holiday adjustment.".to_owned(),
+            ].iter().enumerate() {
+                write_text(&mut details, line, 20.0, 277.0 - index as f32 * 7.0,
+                    10.0, index == 0, TextAlignment::Left, &bold_id, &regular_id);
+            }
+            for (index, (date, minutes)) in adjustments.iter().enumerate() {
+                write_text(
+                    &mut details,
+                    &format!("{}    {:+.2} hours", date.format("%d/%m/%Y"), *minutes as f64 / 60.0),
+                    20.0, 251.0 - index as f32 * 5.5, 9.0, false,
+                    TextAlignment::Left, &bold_id, &regular_id,
+                );
+            }
+            pages.push(PdfPage::new(Mm(210.0), Mm(297.0), details));
+        }
+        document.with_pages(pages);
 
         let mut warnings = Vec::new();
 
@@ -957,6 +994,7 @@ fn draw_table(
     public_holidays: &[Vec<PublicHolidayPdfEntry>; 4],
     travel_miles: &[&str; 4],
     previous_cycle_hours: Option<&str>,
+    public_holiday_adjustment_minutes: Option<i64>,
     pdf_config: &crate::config::PdfConfig,
     bold_font: &printpdf::FontId,
     regular_font: &printpdf::FontId,
@@ -1138,9 +1176,11 @@ fn draw_table(
             let hours = display_table_value(&entry.hours);
             (!hours.is_empty()).then_some((entry, hours))
         }).collect::<Vec<_>>();
-        let first_line_offset = if holiday_lines.len() > 3 { 5.0 } else { 7.0 };
+        let adjustment = public_holiday_adjustment_minutes.filter(|_| index == 0);
+        let line_count = holiday_lines.len() + usize::from(adjustment.is_some());
+        let first_line_offset = if line_count > 3 { 5.0 } else { 7.0 };
         let line_spacing = (hours_font_size * 0.42).max(4.5).min(
-            (week_row_height - first_line_offset - 2.0) / holiday_lines.len().saturating_sub(1).max(1) as f32,
+            (week_row_height - first_line_offset - 2.0) / line_count.saturating_sub(1).max(1) as f32,
         );
         for (line_index, (entry, public_holiday)) in holiday_lines.into_iter().enumerate() {
             let line_y = row_top - first_line_offset - line_index as f32 * line_spacing;
@@ -1174,6 +1214,20 @@ fn draw_table(
                     regular_font,
                 );
             }
+        }
+
+        if let Some(minutes) = adjustment {
+            write_text(
+                ops,
+                &format!("{:+.2} (Prior adj.)", minutes as f64 / 60.0),
+                public_holiday_x,
+                row_top - first_line_offset - (line_count - 1) as f32 * line_spacing,
+                information_font_size,
+                false,
+                TextAlignment::Left,
+                bold_font,
+                regular_font,
+            );
         }
 
         // --------------------------------------------------------
@@ -1570,6 +1624,7 @@ mod tests {
             &std::array::from_fn(|_| Vec::new()),
             &[""; 4],
             None,
+            None,
             &config,
             &bold,
             &regular,
@@ -1674,6 +1729,7 @@ mod tests {
             payroll_department_notes: "",
             sickness_correction_note: None,
             previous_cycle_hours: Some("2.75"),
+            historical_public_holidays: &[],
 
             employer_signature_path: None,
 
@@ -1788,6 +1844,7 @@ mod tests {
             payroll_department_notes: "",
             sickness_correction_note: None,
             previous_cycle_hours: None,
+            historical_public_holidays: &[],
             employer_signature_path: None,
             pa_signature_path: None,
         };
@@ -1823,6 +1880,8 @@ mod tests {
             hours: "1".into(),
             date: format!("{day}/12/2026"),
         }));
+        let adjustments = [(chrono::NaiveDate::from_ymd_opt(2026, 8, 31).unwrap(), -45)];
+        data.historical_public_holidays = &adjustments;
         let path = PdfGenerator::generate(
             &output_dir,
             &data,
@@ -1834,6 +1893,9 @@ mod tests {
         for (day, hours) in [(25, 6), (26, 4), (27, 1), (28, 1)] {
             assert!(compact.contains(&format!("{hours}({day}/12/2026)")), "{extracted}");
         }
+        assert!(compact.contains("Week1PublicHoliday:-0.75hours(Prioradj.)"));
+        assert!(compact.contains("HistoricalPublicHolidayadjustments(Infoonly)"));
+        assert!(compact.contains("31/08/2026-0.75hours"));
 
         let _ = fs::remove_file(path);
         let _ = fs::remove_dir_all(output_dir);
@@ -1897,6 +1959,7 @@ mod tests {
             payroll_department_notes: "",
             sickness_correction_note: None,
             previous_cycle_hours: None,
+            historical_public_holidays: &[],
             employer_signature_path: None,
             pa_signature_path: None,
         };

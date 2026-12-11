@@ -15,6 +15,7 @@ fn note_pdf_data<'a>(
         public_holidays: std::array::from_fn(|_| Vec::new()),
         travel_miles: ["0"; 4],
         previous_cycle_hours: None,
+        historical_public_holidays: &[],
         payroll_department_notes: note,
         sickness_correction_note: None,
         employer_signature_path: None,

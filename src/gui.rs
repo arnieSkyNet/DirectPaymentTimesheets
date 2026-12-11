@@ -4270,6 +4270,11 @@ impl DirectPaymentApp {
             unsigned.contains(&crate::signature::Owner::Pa(assistant.id)),
         )?;
 
+        let historical_public_holidays =
+            crate::payroll_evidence::reconciliation::public_holiday_applications(
+                &generation_db, payroll_timesheet.id,
+            )?;
+
         let data = TimesheetPdfData {
             payroll_department_notes: &payroll_timesheet.payroll_department_notes,
             sickness_correction_note: sickness_correction_note.as_deref(),
@@ -4315,6 +4320,7 @@ impl DirectPaymentApp {
             ],
 
             previous_cycle_hours: previous_cycle_hours.as_deref(),
+            historical_public_holidays: &historical_public_holidays,
 
             employer_signature_path: employer_signature_path.as_deref(),
 

@@ -181,10 +181,10 @@ impl Preview {
         let corrections = self
             .corrections
             .iter()
-            .filter(|c| selected.contains(&c.id))
+            .filter(|c| c.public_holiday || selected.contains(&c.id))
             .cloned()
             .collect::<Vec<_>>();
-        if corrections.len() != selected.len() {
+        if corrections.iter().filter(|c| !c.public_holiday).count() != selected.len() {
             return Err(
                 "Selected historical adjustments changed; reopen manual preparation".into(),
             );
@@ -386,7 +386,7 @@ impl Editor {
         }
         ui.strong("Historical adjustment");
         ui.label("Only explicitly selected, previously recorded carry can be included.");
-        for correction in &self.preview.corrections {
+        for correction in self.preview.corrections.iter().filter(|c| !c.public_holiday) {
             let mut included = self.selected.contains(&correction.id);
             if ui
                 .checkbox(

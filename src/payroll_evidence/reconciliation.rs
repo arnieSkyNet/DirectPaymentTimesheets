@@ -4,6 +4,11 @@ use super::*;
 use crate::payroll_timesheet_repository::PayrollTimesheet;
 use crate::payroll_worked_item_repository::WorkedItemSnapshot;
 
+#[path = "holiday_reconciliation.rs"]
+mod holiday;
+pub(crate) use holiday::confirm as confirm_holiday;
+use holiday::HolidayCategoryReview;
+
 #[derive(Clone, Debug)]
 pub struct Component {
     pub key: String,
@@ -89,7 +94,9 @@ struct HistoricalPeriod {
     ambiguous_dates: bool,
     weekly_baselines: BTreeMap<i64, i64>,
     accepted_holidays: BTreeMap<NaiveDate, f64>,
+    dated_holidays: HashSet<NaiveDate>,
     unverifiable_weeks: HashSet<i64>,
+    holiday_decisions: BTreeMap<NaiveDate, (i64, holiday::Classification)>,
 }
 
 fn historical_periods(
@@ -176,6 +183,25 @@ fn historical_periods(
                 }
             }
         }
+        let dated_holidays = accepted_holidays.keys().copied().collect();
+        let holiday_decisions = holiday::decisions(db, record.id, submission)?;
+        if submission.is_some() && !ambiguous_dates {
+            let calendar = crate::public_holidays::for_application(app, start);
+            for date in calendar.binding.dates.into_iter().chain(holiday_decisions.keys().copied()) {
+                if !(start..=end).contains(&date) {
+                    continue;
+                }
+                let week = (date - start).num_days() / 7 + 1;
+                let dated_total: f64 = accepted_holidays.iter()
+                    .filter(|(day, _)| (**day - start).num_days() / 7 + 1 == week)
+                    .map(|(_, hours)| *hours).sum();
+                if weeks.iter().any(|row| row.week_number == week
+                    && (row.public_holiday_hours - dated_total).abs() < 0.000_001)
+                {
+                    accepted_holidays.entry(date).or_insert(0.0);
+                }
+            }
+        }
         history.push(HistoricalPeriod {
             record,
             start,
@@ -188,7 +214,9 @@ fn historical_periods(
             ambiguous_dates,
             weekly_baselines,
             accepted_holidays,
+            dated_holidays,
             unverifiable_weeks,
+            holiday_decisions,
         });
     }
     Ok(history)
@@ -206,52 +234,6 @@ impl HistoricalPeriod {
     fn has_weekly_baseline(&self, date: NaiveDate) -> bool {
         let week = (date - self.start).num_days() / 7 + 1;
         self.weekly_baselines.contains_key(&week)
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct HolidayCategoryReview {
-    pub date: NaiveDate,
-    pub submitted_hours: f64,
-    pub observed_minutes: i64,
-}
-
-impl HistoricalPeriod {
-    fn unclassified_holiday_date(&self, evidence: &WorkEvidence) -> Option<NaiveDate> {
-        let date = evidence.date().ok()?;
-        if !self.accepted_holidays.contains_key(&date) || evidence.minutes <= 0
-            || evidence.pa != self.record.personal_assistant_id
-        {
-            return None;
-        }
-        // The dated holiday amount does not identify the shifts it covers.
-        // Unchanged retained ordinary work is already represented and creates
-        // no new category decision. A new or materially changed shift does.
-        let retained_ordinary = self.items.iter().any(|item| {
-            lifecycle::item_key(item).as_deref() == Some(evidence.key().as_str())
-                && item.source_evidence.as_deref()
-                    .and_then(|saved| toml::from_str::<WorkEvidence>(saved).ok())
-                    .is_some_and(|saved| saved.fingerprint() == evidence.fingerprint())
-        });
-        (!retained_ordinary).then_some(date)
-    }
-
-    fn holiday_category_reviews(&self, evidence: &[WorkEvidence]) -> Vec<HolidayCategoryReview> {
-        let mut minutes_by_date = BTreeMap::new();
-        for entry in evidence {
-            if let Some(date) = self.unclassified_holiday_date(entry) {
-                *minutes_by_date.entry(date).or_insert(0i64) += entry.minutes;
-            }
-        }
-        minutes_by_date.into_iter().map(|(date, observed_minutes)| HolidayCategoryReview {
-            date, submitted_hours: self.accepted_holidays[&date], observed_minutes,
-        }).collect()
-    }
-
-    fn category_held_weeks(&self, evidence: &[WorkEvidence]) -> HashSet<i64> {
-        evidence.iter().filter_map(|entry| {
-            self.unclassified_holiday_date(entry).map(|date| (date - self.start).num_days() / 7 + 1)
-        }).collect()
     }
 }
 
@@ -647,6 +629,14 @@ fn changes_with_history(
         .cloned()
         .collect::<Vec<_>>();
     let held_weeks = baseline.map_or_else(HashSet::new, |period| period.category_held_weeks(&current));
+    let excluded: HashSet<_> = current.iter().filter(|entry| {
+        baseline.is_some_and(|period| {
+            entry.date().ok().is_some_and(|date| period.current_holiday_decision(date, &current).is_some())
+                && period.excludes_holiday_work(entry, &current)
+        })
+    }).map(WorkEvidence::key).collect();
+    let all_current = current;
+    let current: Vec<_> = all_current.iter().filter(|entry| !excluded.contains(&entry.key())).cloned().collect();
     if let Some(entry) = baseline {
         if let Some(version) = &entry.version {
             return amended_changes(app, db, entry, version, &current, &held_weeks);
@@ -671,7 +661,7 @@ fn changes_with_history(
             continue;
         };
         let current_item = current.iter().find(|e| e.key() == key);
-        if baseline.is_some_and(|period| current_item.is_some_and(|entry| period.unclassified_holiday_date(entry).is_some())) {
+        if baseline.is_some_and(|period| current_item.is_some_and(|entry| period.excludes_holiday_work(entry, &all_current))) {
             continue;
         }
         let actual = retained_actual_minutes(app, item, current_item)?;
@@ -807,7 +797,7 @@ fn changes_with_history(
         .iter()
         .filter(|e| e.date().is_ok_and(|d| d >= start && d <= end))
     {
-        if baseline.is_some_and(|period| period.unclassified_holiday_date(e).is_some()) {
+        if baseline.is_some_and(|period| period.excludes_holiday_work(e, &all_current)) {
             continue;
         }
         if old
@@ -1520,7 +1510,7 @@ pub struct Plan {
     pub work: Vec<WorkEvidence>,
     pub historical_reviews: Vec<HistoricalReview>,
     pub notices: Vec<String>,
-    pub(super) holiday_reviews: Vec<HolidayCategoryReview>,
+    pub(crate) holiday_reviews: Vec<HolidayCategoryReview>,
     pub overlap: bool,
 }
 pub fn plan(app: &Application, record: &PayrollTimesheet) -> Result<Plan> {
@@ -1603,7 +1593,7 @@ fn plan_in_connection(
             plan.overlap = true;
             continue;
         }
-        if previous.is_some_and(|origin| origin.unclassified_holiday_date(e).is_some()) {
+        if previous.is_some_and(|origin| origin.excludes_holiday_work(e, &pre.eligible)) {
             continue;
         }
         let corrected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM payroll_corrections WHERE personal_assistant_id=?1 AND source=?2 AND source_id=?3)",params![e.pa,e.source,e.id],|r|r.get(0))?;
@@ -1951,15 +1941,17 @@ pub struct CorrectionApplication {
     pub rate_date: Option<String>,
     pub rate: Option<f64>,
     pub reason: String,
+    pub public_holiday: bool,
 }
 pub fn outstanding(
     app: &Application,
     record: &PayrollTimesheet,
 ) -> Result<Vec<CorrectionApplication>> {
     let db = open(app)?;
-    let rows=db.prepare("SELECT id,minutes,work_date,pay_rate_id,pay_rate_effective_date,total_hourly_rate,reason FROM payroll_corrections WHERE personal_assistant_id=?1 AND origin_payroll_timesheet_id<>?2 ORDER BY created_at,id")?.query_map(params![record.personal_assistant_id,record.id],|r|Ok(CorrectionApplication{id:r.get(0)?,minutes:r.get(1)?,date:r.get(2)?,rate_id:r.get(3)?,rate_date:r.get(4)?,rate:r.get(5)?,reason:r.get(6)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=db.prepare("SELECT id,minutes,work_date,pay_rate_id,pay_rate_effective_date,total_hourly_rate,reason FROM payroll_corrections WHERE personal_assistant_id=?1 AND origin_payroll_timesheet_id<>?2 ORDER BY created_at,id")?.query_map(params![record.personal_assistant_id,record.id],|r|Ok(CorrectionApplication{id:r.get(0)?,minutes:r.get(1)?,date:r.get(2)?,rate_id:r.get(3)?,rate_date:r.get(4)?,rate:r.get(5)?,reason:r.get(6)?,public_holiday:false}))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let (target_start, _) = period(app, record)?;
     let history = historical_periods(app, &db, record.personal_assistant_id)?;
+    let mut holiday_preflight = None;
     let mut current = Vec::new();
     for mut correction in rows {
         let (origin, key): (i64, String) = db.query_row(
@@ -2002,7 +1994,24 @@ pub fn outstanding(
             continue;
         }
         let version = baseline.and_then(|entry| entry.version.as_ref());
-        if let Some((week, estimated)) = estimate_binding(&key) {
+        correction.public_holiday = holiday::is_holiday_key(&key);
+        if correction.public_holiday {
+            let Some(origin) = baseline else { continue };
+            let total_paid = lifecycle::submitted_correction_minutes(&db, correction.id, None)?;
+            let elsewhere = lifecycle::submitted_correction_minutes(&db, correction.id, Some(record.id))?;
+            if total_paid != elsewhere {
+                correction.minutes = total_paid - elsewhere;
+                current.push(correction);
+                continue;
+            }
+            if holiday_preflight.is_none() {
+                let raw = load_for_pa(&db, record.personal_assistant_id)?;
+                holiday_preflight = Some(preflight_for_pa(&db, &raw, record.personal_assistant_id)?);
+            }
+            if !holiday::correction_is_current(app, &db, origin, record, &key, holiday_preflight.as_ref().unwrap())? {
+                continue;
+            }
+        } else if let Some((week, estimated)) = estimate_binding(&key) {
             if baseline.and_then(|entry| entry.weekly_baselines.get(&week)) != Some(&estimated)
                 || correction.date.as_deref().is_some_and(|date| {
                     crate::models::parse_employment_date(date)
@@ -2048,6 +2057,7 @@ fn disputed_weekly_allocations(
     for origin in history.iter().filter(|entry| entry.end < start && entry.record.id != target.id) {
         let held_reviews = origin.holiday_category_reviews(&pre.eligible);
         let held_weeks: HashSet<_> = held_reviews.iter()
+            .filter(|review| review.confirmed.is_none() && !review.evidence.is_empty())
             .map(|review| (review.date - origin.start).num_days() / 7 + 1)
             .collect();
         let mut statement = db.prepare(
@@ -2060,9 +2070,18 @@ fn disputed_weekly_allocations(
             let (id, key, minutes, date) = row?;
             let weekly = estimate_binding(&key).map(|(week, _)| week)
                 .or_else(|| previous_week_correction(&key).map(|(week, _)| week));
+            if holiday::is_holiday_key(&key) {
+                if lifecycle::submitted_correction_minutes(db, id, Some(target.id))?
+                    == lifecycle::submitted_correction_minutes(db, id, None)?
+                    && !holiday::correction_is_current(app, db, origin, target, &key, &pre)?
+                {
+                    held.insert(id);
+                }
+                continue;
+            }
             let category_held = weekly.map_or_else(
                 || date.as_deref().and_then(crate::models::parse_employment_date)
-                    .is_some_and(|date| held_reviews.iter().any(|review| review.date == date)),
+                    .is_some_and(|date| held_reviews.iter().any(|review| review.date == date && review.confirmed.is_none() && !review.evidence.is_empty())),
                 |week| held_weeks.contains(&week),
             );
             if category_held && minutes != lifecycle::submitted_correction_minutes(db, id, None)? {
@@ -2246,8 +2265,8 @@ pub(super) fn apply_balances(
     result: &mut crate::pay_rate_allocation::ReconciledPayrollHours,
     corrections: &[CorrectionApplication],
 ) -> Result<Vec<(i64, i64)>> {
-    let credits = corrections.iter().filter(|correction| correction.minutes > 0);
-    let deductions = corrections.iter().filter(|correction| correction.minutes < 0);
+    let credits = corrections.iter().filter(|correction| !correction.public_holiday && correction.minutes > 0);
+    let deductions = corrections.iter().filter(|correction| !correction.public_holiday && correction.minutes < 0);
     // Preserve preparations where credits cover a signed manual edit. Only
     // then allow approved deductions to take Week 1 below zero.
     let week_one_with_credits = credits.clone()
@@ -2290,7 +2309,27 @@ pub(super) fn apply_balances(
             is_opaque_legacy: correction.rate.is_none(),
         });
     }
+    for correction in corrections.iter().filter(|correction| correction.public_holiday) {
+        applications.push((correction.id, correction.minutes));
+    }
     Ok(applications)
+}
+
+/// Signed Week 1 holiday applications retain the actual historical dates for audit.
+pub(crate) fn public_holiday_applications(db: &Connection, record: i64) -> Result<Vec<(NaiveDate, i64)>> {
+    let mut query = db.prepare(
+        "SELECT c.work_date,a.minutes FROM payroll_correction_applications a
+         JOIN payroll_corrections c ON c.id=a.correction_id
+         WHERE a.payroll_timesheet_id=?1 AND c.evidence_key LIKE 'public-holiday:%'
+         ORDER BY c.work_date,c.id",
+    )?;
+    let rows = query.query_map([record], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    rows.map(|row| {
+        let (date, minutes) = row?;
+        Ok((date.parse()?, minutes))
+    }).collect()
 }
 
 pub(super) fn reserve_applications(
